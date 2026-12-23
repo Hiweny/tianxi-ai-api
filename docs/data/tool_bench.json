@@ -1,0 +1,665 @@
+{
+  "通义千问-3.8-Max": {
+    "modelId": "aly-20260806105240-nmzkl",
+    "r": {
+      "call": {
+        "status": 200,
+        "dt": 3.43,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_268bae7a64a_0",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          }
+        ],
+        "content": null,
+        "err": null
+      },
+      "follow": {
+        "status": 200,
+        "dt": 2.92,
+        "finish": "stop",
+        "content": "北京今天天气晴朗，气温为18摄氏度。适合外出活动！",
+        "tool_calls": null,
+        "err": null
+      },
+      "neg": {
+        "status": 200,
+        "dt": 3.36,
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_26a3153c011_0",
+            "type": "function",
+            "function": {
+              "name": "calc",
+              "arguments": "{\"expression\":\"1+1\"}"
+            }
+          }
+        ],
+        "err": null
+      },
+      "parallel_stream": {
+        "status": 200,
+        "dt": 2.74,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_26b07b5f77b_0",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          },
+          {
+            "id": "call_26b07b67b6d_1",
+            "function": {
+              "name": "calc",
+              "arguments": "{\"expression\":\"12*(3+4)\"}"
+            }
+          }
+        ],
+        "content": "",
+        "err": null
+      }
+    }
+  },
+  "豆包Seed2.1Turbo": {
+    "modelId": "hsyq-20260803105938-dqnbb",
+    "r": {
+      "call": {
+        "status": 200,
+        "dt": 4.54,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_26c1691defe_0",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          }
+        ],
+        "content": null,
+        "err": null
+      },
+      "follow": {
+        "status": 200,
+        "dt": 5.86,
+        "finish": "stop",
+        "content": "北京今天天气晴朗，当前气温为18摄氏度。",
+        "tool_calls": null,
+        "err": null
+      },
+      "neg": {
+        "status": 200,
+        "dt": 3.42,
+        "content": "2",
+        "tool_calls": null,
+        "err": null
+      },
+      "parallel_stream": {
+        "status": 200,
+        "dt": 3.43,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_26f3aed9033_0",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          },
+          {
+            "id": "call_26f3aee344b_1",
+            "function": {
+              "name": "calc",
+              "arguments": "{\"expression\":\"12*(3+4)\"}"
+            }
+          }
+        ],
+        "content": "",
+        "err": null
+      }
+    }
+  },
+  "智谱-GLM-5.2": {
+    "modelId": "aly-20260827113442-bpccz",
+    "r": {
+      "call": {
+        "status": 200,
+        "dt": 3.13,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_26ff5b49a24_0",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\",\"unit\":\"celsius\"}"
+            }
+          }
+        ],
+        "content": null,
+        "err": null
+      },
+      "follow": {
+        "status": 200,
+        "dt": 3.2,
+        "finish": "stop",
+        "content": "北京今天的天气是晴天，气温18℃。整体来看天气不错，适合外出活动。",
+        "tool_calls": null,
+        "err": null
+      },
+      "neg": {
+        "status": 200,
+        "dt": 2.78,
+        "content": "2",
+        "tool_calls": null,
+        "err": null
+      },
+      "parallel_stream": {
+        "status": 200,
+        "dt": 2.99,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_27244e39975_0",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          },
+          {
+            "id": "call_27244e40666_1",
+            "function": {
+              "name": "calc",
+              "arguments": "{\"expression\":\"12*(3+4)\"}"
+            }
+          }
+        ],
+        "content": "",
+        "err": null
+      }
+    }
+  },
+  "智谱-GLM-5.1": {
+    "modelId": "aly-20260522161801-rrfpk",
+    "r": {
+      "call": {
+        "status": 200,
+        "dt": 2.7,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_272e59d0644_0",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          }
+        ],
+        "content": null,
+        "err": null
+      },
+      "follow": {
+        "status": 200,
+        "dt": 2.71,
+        "finish": "stop",
+        "content": "北京今天的天气是晴天，当前气温为18摄氏度。",
+        "tool_calls": null,
+        "err": null
+      },
+      "neg": {
+        "status": 200,
+        "dt": 3.25,
+        "content": "2",
+        "tool_calls": null,
+        "err": null
+      },
+      "parallel_stream": {
+        "status": 200,
+        "dt": 1.98,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_274e31ae4f7_0",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          },
+          {
+            "id": "call_274e31b48ce_1",
+            "function": {
+              "name": "calc",
+              "arguments": "{\"expression\":\"12*(3+4)\"}"
+            }
+          }
+        ],
+        "content": "",
+        "err": null
+      }
+    }
+  },
+  "混元-Hy3-Preview": {
+    "modelId": "tx-20260522161615-bjfqj",
+    "r": {
+      "call": {
+        "status": 502,
+        "dt": 9.21,
+        "finish": null,
+        "tool_calls": null,
+        "content": null,
+        "err": {
+          "message": "上游错误: {\"code\":500,\"message\":null,\"data\":null}",
+          "type": "api_error",
+          "param": null,
+          "code": "upstream_error"
+        }
+      },
+      "follow": {
+        "status": 200,
+        "dt": 6.59,
+        "finish": "tool_calls",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_2789113bfb0_0",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\",\"unit\":\"celsius\"}"
+            }
+          }
+        ],
+        "err": null
+      },
+      "neg": {
+        "status": 200,
+        "dt": 2.97,
+        "content": "2",
+        "tool_calls": null,
+        "err": null
+      },
+      "parallel_stream": {
+        "status": 200,
+        "dt": 2.27,
+        "finish": null,
+        "tool_calls": null,
+        "content": null,
+        "err": {
+          "message": "{\"code\":500,\"message\":null,\"data\":null}",
+          "type": "api_error",
+          "code": "upstream_error"
+        }
+      }
+    }
+  },
+  "通义千问-3.7-Max": {
+    "modelId": "aly-20260803135229-jgizy",
+    "r": {
+      "call": {
+        "status": 200,
+        "dt": 2.81,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_27bff5cc87d_0",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          }
+        ],
+        "content": null,
+        "err": null
+      },
+      "follow": {
+        "status": 200,
+        "dt": 3.38,
+        "finish": "stop",
+        "content": "北京今天天气晴朗，气温为18摄氏度。",
+        "tool_calls": null,
+        "err": null
+      },
+      "neg": {
+        "status": 200,
+        "dt": 3.05,
+        "content": "2",
+        "tool_calls": null,
+        "err": null
+      },
+      "parallel_stream": {
+        "status": 200,
+        "dt": 3.19,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_27e66bc5f4c_0",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          },
+          {
+            "id": "call_27e66bcc4be_1",
+            "function": {
+              "name": "calc",
+              "arguments": "{\"expression\":\"12*(3+4)\"}"
+            }
+          }
+        ],
+        "content": "",
+        "err": null
+      }
+    }
+  },
+  "DeepSeek-V4FlA": {
+    "modelId": "hsyq-20260522142305-mgzmh",
+    "r": {
+      "call": {
+        "status": 200,
+        "dt": 2.83,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_27f0f546d1c_0",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          }
+        ],
+        "content": null,
+        "err": null
+      },
+      "follow": {
+        "status": 200,
+        "dt": 3.18,
+        "finish": "stop",
+        "content": "北京今天天气晴，气温18摄氏度。",
+        "tool_calls": null,
+        "err": null
+      },
+      "neg": {
+        "status": 200,
+        "dt": 2.8,
+        "content": "2",
+        "tool_calls": null,
+        "err": null
+      },
+      "parallel_stream": {
+        "status": 200,
+        "dt": 2.16,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_2810b4df26c_0",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\",\"unit\":\"celsius\"}"
+            }
+          },
+          {
+            "id": "call_2810b4e5adf_1",
+            "function": {
+              "name": "calc",
+              "arguments": "{\"expression\":\"12*(3+4)\"}"
+            }
+          }
+        ],
+        "content": "",
+        "err": null
+      }
+    }
+  },
+  "通义千问-3.7-Plus": {
+    "modelId": "aly-20260611104321-cxtjy",
+    "r": {
+      "call": {
+        "status": 200,
+        "dt": 3.63,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_281e381e0fd_0",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          }
+        ],
+        "content": null,
+        "err": null
+      },
+      "follow": {
+        "status": 200,
+        "dt": 3.42,
+        "finish": "stop",
+        "content": "北京今天天气晴朗，气温为18摄氏度。",
+        "tool_calls": null,
+        "err": null
+      },
+      "neg": {
+        "status": 200,
+        "dt": 2.77,
+        "content": "2",
+        "tool_calls": null,
+        "err": null
+      },
+      "parallel_stream": {
+        "status": 200,
+        "dt": 3.7,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_2845e14eb7a_0",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          },
+          {
+            "id": "call_2845e1554e8_1",
+            "function": {
+              "name": "calc",
+              "arguments": "{\"expression\":\"12*(3+4)\"}"
+            }
+          }
+        ],
+        "content": "",
+        "err": null
+      }
+    }
+  },
+  "豆包-Seed2.0Lite": {
+    "modelId": "hsyq-20260318143756-drvhm",
+    "r": {
+      "call": {
+        "status": 200,
+        "dt": 3.49,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_2852dfdbabb_0",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          }
+        ],
+        "content": null,
+        "err": null
+      },
+      "follow": {
+        "status": 200,
+        "dt": 3.77,
+        "finish": "stop",
+        "content": "北京今日天气晴朗，当前气温为18摄氏度，体感较为舒适，适合外出活动~",
+        "tool_calls": null,
+        "err": null
+      },
+      "neg": {
+        "status": 200,
+        "dt": 3.16,
+        "content": "2",
+        "tool_calls": null,
+        "err": null
+      },
+      "parallel_stream": {
+        "status": 200,
+        "dt": 3.02,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_2879f46ea5d_0",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          },
+          {
+            "id": "call_2879f47a919_1",
+            "function": {
+              "name": "calc",
+              "arguments": "{\"expression\":\"12*(3+4)\"}"
+            }
+          }
+        ],
+        "content": "",
+        "err": null
+      }
+    }
+  },
+  "豆包-Seed2.0Mini": {
+    "modelId": "hsyq-20260408171910-zwugp",
+    "r": {
+      "call": {
+        "status": 200,
+        "dt": 2.67,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_2883e4292c7_0",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          }
+        ],
+        "content": null,
+        "err": null
+      },
+      "follow": {
+        "status": 200,
+        "dt": 2.46,
+        "finish": "stop",
+        "content": "北京今天天气晴，气温18摄氏度。",
+        "tool_calls": null,
+        "err": null
+      },
+      "neg": {
+        "status": 200,
+        "dt": 2.8,
+        "content": "2",
+        "tool_calls": null,
+        "err": null
+      },
+      "parallel_stream": {
+        "status": 200,
+        "dt": 2.44,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_28a23e70106_0",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          },
+          {
+            "id": "call_28a23e7659c_1",
+            "function": {
+              "name": "calc",
+              "arguments": "{\"expression\":\"12*(3+4)\"}"
+            }
+          }
+        ],
+        "content": "",
+        "err": null
+      }
+    }
+  },
+  "智谱-GLM-5": {
+    "modelId": "aly-20260312135112-ztgqw",
+    "r": {
+      "call": {
+        "status": 200,
+        "dt": 3.37,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_28aec84f17a_0",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          }
+        ],
+        "content": null,
+        "err": null
+      },
+      "follow": {
+        "status": 200,
+        "dt": 3.79,
+        "finish": "stop",
+        "content": "北京今天的天气很棒！目前气温是 18 摄氏度，天气晴朗，非常适合户外活动。",
+        "tool_calls": null,
+        "err": null
+      },
+      "neg": {
+        "status": 200,
+        "dt": 3.36,
+        "content": "2",
+        "tool_calls": null,
+        "err": null
+      },
+      "parallel_stream": {
+        "status": 200,
+        "dt": 2.77,
+        "finish": "tool_calls",
+        "tool_calls": [
+          {
+            "id": "call_28d6db53454_0",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"北京\"}"
+            }
+          },
+          {
+            "id": "call_28d6db5b23a_1",
+            "function": {
+              "name": "calc",
+              "arguments": "{\"expression\":\"12*(3+4)\"}"
+            }
+          }
+        ],
+        "content": "",
+        "err": null
+      }
+    }
+  }
+}

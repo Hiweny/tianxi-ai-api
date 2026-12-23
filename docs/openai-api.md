@@ -390,3 +390,35 @@ python3 clients/python/tianxi_ai_client.py chat 通义千问-3.8-Max "你好"
 | 仅有 `system` | 生成 `user: [系统指令]…请开始回答。` |
 
 另外，如果上游仍返回 `请稍后重试` 占位事件（例如上游临时故障），网关会把它识别为 `502` 错误并在日志记录 `[chat] 上游拒绝请求 ...`，不再把占位文案当正常回复返回。
+
+## v1.3 更新
+
+### 模型元数据（前端识别）
+
+`GET /v1/models`、`GET /v1/models/{id}` 在原有字段（`context_length`、`supports_tools`、`supports_vision`、`capabilities`、`parameters`、`performance`…）基础上新增常见网关/前端读取的字段：
+
+- OpenRouter 风格：`architecture`（`modality: "text->text"`、`input_modalities`、`output_modalities`）、`top_provider`（`context_length`、`max_completion_tokens`、`is_moderated`）、`supported_parameters`、`pricing`
+- OneAPI/OpenAI 风格：`permission`、`supported_endpoints`、`max_completion_tokens`
+- 顶层能力布尔：`vision`、`tools`、`function_calling`、`reasoning`、`streaming`、`supports_attachments`
+
+同时新增别名 `GET /api/models`、`GET /model/list`；App 首页也会直接显示当前模型的「上下文 / 输出 / 工具 / 识图 / 推理 / 流式」能力摘要。
+
+> 说明：标准 OpenAI 规范并未定义模型能力字段，多数前端（如 Cherry Studio）只读取 `id` 或本地模型库；本服务已尽量兼容主流网关字段，并在 App 内直接展示。
+
+### 流式（含工具调用）
+
+- 流式请求在上游返回 200 后立即下发 SSE 响应头与 `role` 分片，正文逐字下发；
+- `stream=true` + `tools` 不再缓冲整段：正文实时流式，结束时下发 `tool_calls` 增量并以 `finish_reason=tool_calls` 结束；
+- 兼容 OpenAI SDK 的流式工具累积写法（见 `tools/sdk_emulator_test.py`）。
+
+### 内容审核与防撤回
+
+- 输入命中审核（上游 `inputSensitive=true`）：返回 `HTTP 400`，`code=content_filter`，不重试；
+- 输出命中审核（上游先流式输出了正文，再下发“请换个话题试试吧”撤回事件）：**保留已生成内容**并正常结束（防撤回），不会重复输出两段回答；
+- 若在流式已开始后才发生错误，网关会发送一条标准 SSE `{"error": ...}` 事件后以 `[DONE]` 收尾，便于前端提示。
+
+### 速度优化
+
+- 重试时仅在 401/403 的情况下刷新游客 Token，不再每次重试都重新取 Token；
+- 流式首包无需等待首个正文分片（收到上游 200 即下发响应头）；
+- 混元 Hy3-Preview 在 `max_tokens` 过小时上游会返回 500，网关自动提升到 1024 重试一次。

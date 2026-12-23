@@ -33,6 +33,11 @@ public class ApiRouter implements HttpServer.Handler {
         void log(String line);
     }
 
+    /** 供前台服务监听调用动态（用于常驻通知展示最近调用情况） */
+    public interface ActivityListener {
+        void onChat(String model, boolean ok, long elapsedMs, long totalTokens, boolean filtered);
+    }
+
     private static final Set<String> UNSUPPORTED = new HashSet<>(Arrays.asList(
             "/v1/embeddings", "/embeddings",
             "/v1/images/generations", "/v1/images/edits", "/v1/images/variations",
@@ -43,6 +48,7 @@ public class ApiRouter implements HttpServer.Handler {
 
     private final TianxiClient client;
     private final Logger logger;
+    private volatile ActivityListener activityListener;
     private volatile String apiKey;
     private volatile String defaultModel;
     private final long startedAt = System.currentTimeMillis();
@@ -57,6 +63,20 @@ public class ApiRouter implements HttpServer.Handler {
 
     public void setApiKey(String apiKey) {
         this.apiKey = apiKey == null ? "" : apiKey.trim();
+    }
+
+    public void setActivityListener(ActivityListener listener) {
+        this.activityListener = listener;
+    }
+
+    private void notifyActivity(String model, boolean ok, long elapsedMs, long totalTokens, boolean filtered) {
+        ActivityListener l = activityListener;
+        if (l != null) {
+            try {
+                l.onChat(model, ok, elapsedMs, totalTokens, filtered);
+            } catch (Exception ignore) {
+            }
+        }
     }
 
     public void setDefaultModel(String model) {
@@ -96,7 +116,8 @@ public class ApiRouter implements HttpServer.Handler {
                 return;
             }
 
-            if (("/v1/models".equals(path) || "/api/v1/models".equals(path) || "/models".equals(path)) && "GET".equals(method)) {
+            if (("/v1/models".equals(path) || "/api/v1/models".equals(path) || "/models".equals(path)
+                    || "/api/models".equals(path) || "/model/list".equals(path)) && "GET".equals(method)) {
                 models(res);
                 return;
             }
@@ -415,6 +436,69 @@ public class ApiRouter implements HttpServer.Handler {
         if (m.supportsStreaming) tags.add("streaming");
         if (m.supportsReasoning) tags.add("reasoning");
         o.put("tags", tags);
+
+        // 常见前端读取的补充字段（OpenRouter / OneAPI / new-api 风格）
+        o.put("max_completion_tokens", m.maxOutputTokens);
+        o.put("supports_attachments", false);
+        o.put("vision", m.supportsVision);
+        o.put("tools", m.supportsTools);
+        o.put("function_calling", m.supportsTools);
+        o.put("reasoning", m.supportsReasoning);
+        o.put("streaming", m.supportsStreaming);
+
+        Map<String, Object> arch = new LinkedHashMap<>();
+        arch.put("modality", "text->text");
+        arch.put("input_modalities", Arrays.asList("text"));
+        arch.put("output_modalities", Arrays.asList("text"));
+        arch.put("tokenizer", "other");
+        arch.put("instruct_type", null);
+        o.put("architecture", arch);
+
+        Map<String, Object> topProvider = new LinkedHashMap<>();
+        topProvider.put("context_length", m.contextLength);
+        topProvider.put("max_completion_tokens", m.maxOutputTokens);
+        topProvider.put("is_moderated", true);
+        o.put("top_provider", topProvider);
+
+        Map<String, Object> pricing = new LinkedHashMap<>();
+        pricing.put("prompt", "0");
+        pricing.put("completion", "0");
+        pricing.put("request", "0");
+        pricing.put("image", "0");
+        o.put("pricing", pricing);
+
+        List<Object> supportedParams = new ArrayList<>();
+        supportedParams.add("max_tokens");
+        supportedParams.add("max_completion_tokens");
+        supportedParams.add("stream");
+        supportedParams.add("tools");
+        supportedParams.add("tool_choice");
+        supportedParams.add("response_format");
+        supportedParams.add("stream_options");
+        o.put("supported_parameters", supportedParams);
+
+        List<Object> endpoints = new ArrayList<>();
+        endpoints.add("/v1/chat/completions");
+        endpoints.add("/v1/completions");
+        endpoints.add("/v1/responses");
+        o.put("supported_endpoints", endpoints);
+
+        Map<String, Object> perm = new LinkedHashMap<>();
+        perm.put("id", "modelperm-" + m.upstreamId);
+        perm.put("object", "model_permission");
+        perm.put("created", created);
+        perm.put("allow_create_engine", false);
+        perm.put("allow_sampling", true);
+        perm.put("allow_logprobs", false);
+        perm.put("allow_search_indices", false);
+        perm.put("allow_view", true);
+        perm.put("allow_fine_tuning", false);
+        perm.put("organization", "*");
+        perm.put("group", null);
+        perm.put("is_blocking", false);
+        List<Object> perms = new ArrayList<>();
+        perms.add(perm);
+        o.put("permission", perms);
         return o;
     }
 
@@ -542,7 +626,35 @@ public class ApiRouter implements HttpServer.Handler {
             }
         } catch (TianxiClient.ApiException e) {
             log("[chat] 失败 model=" + model.id + " status=" + e.status + " err=" + e.getMessage());
-            if (!res.headersSent()) sendUpstreamError(res, e);
+            notifyActivity(model.id, false, System.currentTimeMillis() - t0, 0, false);
+            if (!res.headersSent()) {
+                sendUpstreamError(res, e);
+            } else {
+                sendStreamError(res, e);
+            }
+        } catch (Exception e) {
+            log("[chat] 异常 model=" + model.id + " err=" + e);
+            notifyActivity(model.id, false, System.currentTimeMillis() - t0, 0, false);
+            if (!res.headersSent()) {
+                sendError(res, 500, "服务器内部错误: " + e.getMessage(), "server_error", "internal_error");
+            } else {
+                sendStreamError(res, new TianxiClient.ApiException(500, "内部错误: " + e.getMessage()));
+            }
+        }
+    }
+
+    private static void sendStreamError(HttpServer.Response res, TianxiClient.ApiException e) {
+        try {
+            Map<String, Object> err = new LinkedHashMap<>();
+            err.put("message", e.getMessage());
+            err.put("type", e.status == 400 ? "invalid_request_error" : "api_error");
+            err.put("code", e.status == 400 ? "content_filter" : "upstream_error");
+            Map<String, Object> root = new LinkedHashMap<>();
+            root.put("error", err);
+            res.write("data: " + Json.write(root) + "\n\n");
+            res.write("data: [DONE]\n\n");
+            res.end();
+        } catch (Exception ignore) {
         }
     }
 
@@ -563,8 +675,10 @@ public class ApiRouter implements HttpServer.Handler {
                                int maxTokens, boolean toolsOn, String completionId, long created, long t0) throws Exception {
         TianxiClient.ChatResult r = client.chat(model.upstreamId, upstream, maxTokens, null);
         usage.record(model.id, r);
+        long elapsed = System.currentTimeMillis() - t0;
         log("[chat] 完成 model=" + model.id + " prompt=" + r.promptTokens + " completion=" + r.completionTokens
-                + " elapsed=" + (System.currentTimeMillis() - t0) + "ms");
+                + " elapsed=" + elapsed + "ms" + (r.filtered ? " filtered=outputSensitive(已保留内容)" : ""));
+        notifyActivity(model.id, true, elapsed, r.totalTokens, r.filtered);
 
         List<ToolBridge.Call> calls = toolsOn ? ToolBridge.parse(r.text) : new ArrayList<>();
         String text = toolsOn ? ToolBridge.stripMarkup(r.text) : r.text;
@@ -605,88 +719,113 @@ public class ApiRouter implements HttpServer.Handler {
         res.headers.put("X-Accel-Buffering", "no");
         res.chunked = true;
 
-        if (!toolsOn) {
-            final boolean[] started = {false};
-            final boolean[] gone = {false};
-            TianxiClient.ChatResult r = client.chat(model.upstreamId, upstream, maxTokens, new TianxiClient.StreamListener() {
-                @Override
-                public void onStart() {
-                }
+        final boolean[] started = {false};
+        final boolean[] gone = {false};
+        final ToolBridge.StreamGate gate = toolsOn ? new ToolBridge.StreamGate() : null;
+        final StringBuilder fullText = new StringBuilder();
 
-                @Override
-                public void onDelta(String text, String reasoning) {
-                    if (gone[0]) return;
-                    try {
-                        if (!started[0]) {
-                            started[0] = true;
-                            res.sendHeaders();
-                            sendRoleChunk(res, completionId, created, model.id);
-                        }
-                        Map<String, Object> delta = new LinkedHashMap<>();
-                        if (reasoning != null && !reasoning.isEmpty()) delta.put("reasoning_content", reasoning);
-                        if (text != null && !text.isEmpty()) delta.put("content", text);
-                        if (!delta.isEmpty()) sendChunk(res, completionId, created, model.id, delta, null);
-                    } catch (IOException e) {
-                        gone[0] = true;
-                    }
+        TianxiClient.ChatResult r = client.chat(model.upstreamId, upstream, maxTokens, new TianxiClient.StreamListener() {
+            @Override
+            public void onStart() {
+                // 上游已受理：立即下发响应头与 role，让客户端进入流式渲染状态
+                if (gone[0] || started[0]) return;
+                try {
+                    started[0] = true;
+                    res.sendHeaders();
+                    sendRoleChunk(res, completionId, created, model.id);
+                } catch (IOException e) {
+                    gone[0] = true;
                 }
-            });
-            usage.record(model.id, r);
-            log("[chat] 完成 model=" + model.id + " prompt=" + r.promptTokens + " completion=" + r.completionTokens
-                    + " elapsed=" + (System.currentTimeMillis() - t0) + "ms");
-            if (gone[0]) return;
-            if (!started[0]) {
-                started[0] = true;
-                res.sendHeaders();
-                sendRoleChunk(res, completionId, created, model.id);
             }
-            sendFinish(res, completionId, created, model.id, mapFinish(r.finishReason), includeUsage, r);
-            res.write("data: [DONE]\n\n");
-            res.end();
-            return;
+
+            @Override
+            public void onDelta(String text, String reasoning) {
+                if (gone[0]) return;
+                try {
+                    if (!started[0]) {
+                        started[0] = true;
+                        res.sendHeaders();
+                        sendRoleChunk(res, completionId, created, model.id);
+                    }
+                    if (reasoning != null && !reasoning.isEmpty()) {
+                        Map<String, Object> d = new LinkedHashMap<>();
+                        d.put("reasoning_content", reasoning);
+                        sendChunk(res, completionId, created, model.id, d, null);
+                    }
+                    if (text != null && !text.isEmpty()) {
+                        if (gate != null) {
+                            fullText.append(text);
+                            String emit = gate.feed(text);
+                            if (!emit.isEmpty()) {
+                                Map<String, Object> d = new LinkedHashMap<>();
+                                d.put("content", emit);
+                                sendChunk(res, completionId, created, model.id, d, null);
+                            }
+                        } else {
+                            Map<String, Object> d = new LinkedHashMap<>();
+                            d.put("content", text);
+                            sendChunk(res, completionId, created, model.id, d, null);
+                        }
+                    }
+                } catch (IOException e) {
+                    gone[0] = true;
+                }
+            }
+        });
+        usage.record(model.id, r);
+        long elapsed = System.currentTimeMillis() - t0;
+        log("[chat] 完成 model=" + model.id + " prompt=" + r.promptTokens + " completion=" + r.completionTokens
+                + " elapsed=" + elapsed + "ms" + (r.filtered ? " filtered=outputSensitive(已保留内容)" : ""));
+        notifyActivity(model.id, true, elapsed, r.totalTokens, r.filtered);
+        if (gone[0]) return;
+        if (!started[0]) {
+            started[0] = true;
+            res.sendHeaders();
+            sendRoleChunk(res, completionId, created, model.id);
         }
 
-        TianxiClient.ChatResult r = client.chat(model.upstreamId, upstream, maxTokens, null);
-        usage.record(model.id, r);
-        log("[chat] 完成 model=" + model.id + " prompt=" + r.promptTokens + " completion=" + r.completionTokens
-                + " elapsed=" + (System.currentTimeMillis() - t0) + "ms");
-        List<ToolBridge.Call> calls = ToolBridge.parse(r.text);
-        String text = ToolBridge.stripMarkup(r.text);
-
-        res.sendHeaders();
-        sendRoleChunk(res, completionId, created, model.id);
-        if (!calls.isEmpty()) {
-            for (int i = 0; i < calls.size(); i++) {
-                ToolBridge.Call c = calls.get(i);
-                Map<String, Object> fn = new LinkedHashMap<>();
-                fn.put("name", c.name);
-                fn.put("arguments", c.arguments);
-                Map<String, Object> tc = new LinkedHashMap<>();
-                tc.put("index", i);
-                tc.put("id", c.id);
-                tc.put("type", "function");
-                tc.put("function", fn);
-                List<Object> list = new ArrayList<>();
-                list.add(tc);
-                Map<String, Object> delta = new LinkedHashMap<>();
-                delta.put("tool_calls", list);
-                sendChunk(res, completionId, created, model.id, delta, null);
-            }
-            sendFinish(res, completionId, created, model.id, "tool_calls", includeUsage, r);
-        } else {
-            if (!text.isEmpty()) {
-                int step = 24;
-                for (int i = 0; i < text.length(); i += step) {
-                    String part = text.substring(i, Math.min(text.length(), i + step));
-                    Map<String, Object> delta = new LinkedHashMap<>();
-                    delta.put("content", part);
-                    sendChunk(res, completionId, created, model.id, delta, null);
+        if (toolsOn) {
+            // 流式工具调用：正文（<tool_calls> 之前）已实时下发，结束时解析并下发 tool_calls 增量
+            if (gate != null && !gate.sawTool()) {
+                String rest = gate.finish();
+                if (!rest.isEmpty()) {
+                    Map<String, Object> d = new LinkedHashMap<>();
+                    d.put("content", rest);
+                    sendChunk(res, completionId, created, model.id, d, null);
                 }
             }
+            List<ToolBridge.Call> calls = ToolBridge.parse(fullText.toString());
+            if (!calls.isEmpty()) {
+                for (int i = 0; i < calls.size(); i++) {
+                    ToolBridge.Call c = calls.get(i);
+                    Map<String, Object> fn = new LinkedHashMap<>();
+                    fn.put("name", c.name);
+                    fn.put("arguments", c.arguments);
+                    Map<String, Object> tc = new LinkedHashMap<>();
+                    tc.put("index", i);
+                    tc.put("id", c.id);
+                    tc.put("type", "function");
+                    tc.put("function", fn);
+                    List<Object> list = new ArrayList<>();
+                    list.add(tc);
+                    Map<String, Object> delta = new LinkedHashMap<>();
+                    delta.put("tool_calls", list);
+                    sendChunk(res, completionId, created, model.id, delta, null);
+                }
+                sendFinish(res, completionId, created, model.id, "tool_calls", includeUsage, usageAdjust(r, fullText));
+            } else {
+                sendFinish(res, completionId, created, model.id, mapFinish(r.finishReason), includeUsage, r);
+            }
+        } else {
             sendFinish(res, completionId, created, model.id, mapFinish(r.finishReason), includeUsage, r);
         }
         res.write("data: [DONE]\n\n");
         res.end();
+    }
+
+    /** 工具模式下正文里含标记，上游 usage 仍按全量计；这里保持原 usage。 */
+    private static TianxiClient.ChatResult usageAdjust(TianxiClient.ChatResult r, StringBuilder ignored) {
+        return r;
     }
 
     // ------------------------------------------------------------------
@@ -1312,7 +1451,10 @@ public class ApiRouter implements HttpServer.Handler {
     private static void sendUpstreamError(HttpServer.Response res, TianxiClient.ApiException e) throws IOException {
         int status = e.status;
         if (status == 400) {
-            sendError(res, 400, e.getMessage(), "invalid_request_error", "context_length_exceeded");
+            String msg = e.getMessage() == null ? "" : e.getMessage();
+            boolean filtered = msg.contains("审核") || msg.contains("过滤") || msg.contains("换个话题");
+            sendError(res, 400, msg, "invalid_request_error",
+                    filtered ? "content_filter" : "context_length_exceeded");
         } else if (status == 401) {
             sendError(res, 401, "上游鉴权失败: " + e.getMessage(), "authentication_error", "invalid_api_key");
         } else if (status == 429) {
@@ -1345,7 +1487,7 @@ public class ApiRouter implements HttpServer.Handler {
         Map<String, Object> o = new LinkedHashMap<>();
         o.put("status", "ok");
         o.put("service", "tianxi-ai-api");
-        o.put("version", "1.1.0");
+        o.put("version", "1.3.0");
         o.put("uptime_seconds", (System.currentTimeMillis() - startedAt) / 1000);
         o.put("default_model", defaultModel);
         o.put("imei", client.getImei());

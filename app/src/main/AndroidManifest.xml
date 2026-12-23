@@ -41,6 +41,11 @@
                 android:value="Local OpenAI-compatible HTTP API server for user-initiated localhost/LAN access" />
         </service>
 
+        <service
+            android:name=".WatchdogJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"

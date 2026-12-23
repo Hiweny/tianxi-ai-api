@@ -53,6 +53,34 @@ tc = r.choices[0].message.tool_calls
 assert tc and tc[0].function.name == "get_weather" and "北京" in tc[0].function.arguments, r
 print("PASS SDK tools:", tc[0].function.name, tc[0].function.arguments)
 
+# 流式 tools（OpenAI SDK 累积 tool_calls）
+stream2 = c.chat.completions.create(
+    model="通义千问-3.8-Max",
+    messages=[{"role": "user", "content": "上海天气怎么样？"}],
+    tools=tools,
+    stream=True,
+    max_tokens=256,
+)
+acc_name = ""
+acc_args = ""
+acc_id = ""
+acc_done = None
+for ch in stream2:
+    if not ch.choices:
+        continue
+    d = ch.choices[0].delta
+    if d.tool_calls:
+        for t in d.tool_calls:
+            if t.id:
+                acc_id = t.id
+            if t.function:
+                acc_name += t.function.name or ""
+                acc_args += t.function.arguments or ""
+    if ch.choices[0].finish_reason:
+        acc_done = ch.choices[0].finish_reason
+assert acc_done == "tool_calls" and acc_name == "get_weather" and "上海" in acc_args, (acc_done, acc_name, acc_args)
+print("PASS SDK stream tools:", acc_id, acc_name, acc_args)
+
 resp = c.responses.create(model="豆包-Seed2.0Mini", input="用一句话介绍你自己")
 assert resp.output_text and resp.status == "completed", resp
 print("PASS SDK responses:", resp.output_text[:40])

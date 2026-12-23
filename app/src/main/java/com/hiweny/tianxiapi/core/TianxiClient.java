@@ -118,6 +118,9 @@ public final class TianxiClient {
         public long totalTokens = 0;
         public boolean hasUsage = false;
         public boolean refused = false;
+        /** 上游内容审核触发：true 表示已保留撤回前的内容（防撤回） */
+        public boolean filtered = false;
+        public String filterType = "";
     }
 
     private static class Meta {
@@ -146,9 +149,9 @@ public final class TianxiClient {
         META.put("hsyq-20260803105938-dqnbb", new Meta("字节跳动", "豆包", 145000, false, 3780, 38.6));
         META.put("aly-20260827113442-bpccz", new Meta("智谱AI", "GLM", 96000, false, 1820, 40.9));
         META.put("aly-20260522161801-rrfpk", new Meta("智谱AI", "GLM", 90000, false, 1790, 60.1));
-        META.put("tx-20260522161615-bjfqj", new Meta("腾讯混元", "Hunyuan", 17000, true, 1710, 69.2));
+        META.put("tx-20260522161615-bjfqj", new Meta("腾讯混元", "Hunyuan", 17000, false, 1710, 69.2));
         META.put("aly-20260803135229-jgizy", new Meta("阿里云", "通义千问", 256000, false, 2020, 40.5));
-        META.put("hsyq-20260522142305-mgzmh", new Meta("DeepSeek / 火山", "DeepSeek", 280000, true, 3260, 67.0));
+        META.put("hsyq-20260522142305-mgzmh", new Meta("DeepSeek / 火山", "DeepSeek", 280000, false, 3260, 67.0));
         META.put("aly-20260611104321-cxtjy", new Meta("阿里云", "通义千问", 256000, false, 2320, 53.5));
         META.put("hsyq-20260318143756-drvhm", new Meta("字节跳动", "豆包", 90000, false, 2710, 41.2));
         META.put("hsyq-20260408171910-zwugp", new Meta("字节跳动", "豆包", 27000, false, 1470, 87.3));
@@ -284,15 +287,17 @@ public final class TianxiClient {
             return cachedModels;
         }
         Exception last = null;
+        int lastStatus = 0;
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
-                String tok = getToken(attempt > 0);
+                String tok = getToken(attempt > 0 && lastStatus == 401);
                 Map<String, Object> body = new LinkedHashMap<>();
                 body.put("versionCode", VERSION_CODE);
                 body.put("versionName", CLIENT_VERSION);
                 body.put("nonce", java.util.UUID.randomUUID().toString());
                 body.put("platform", "pad");
                 HttpResult r = postJson(LIST_URL, Json.write(body), tok, 15000, 30000);
+                lastStatus = r.status;
                 if (r.status == 401 && attempt == 0) continue;
                 Map<String, Object> root = Json.parseObj(r.body);
                 Object code = root.get("code");
@@ -417,6 +422,7 @@ public final class TianxiClient {
         ChatResult result = null;
         ApiException lastError = null;
         boolean emitted = false;
+        boolean forceToken = false;
         for (int attempt = 0; attempt < 3; attempt++) {
             if (attempt > 0) {
                 log("[chat] 第 " + (attempt + 1) + " 次尝试 model=" + upstreamModelId);
@@ -427,7 +433,8 @@ public final class TianxiClient {
                     break;
                 }
             }
-            String tok = getToken(attempt > 0);
+            String tok = getToken(forceToken);
+            forceToken = false;
             String ts = String.valueOf(System.currentTimeMillis());
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("appId", APP_ID);
@@ -476,6 +483,7 @@ public final class TianxiClient {
                 if ((status == 401 || status == 403) && attempt == 0) {
                     drainQuietly(conn.getErrorStream());
                     getToken(true);
+                    forceToken = true;
                     continue;
                 }
                 if (status != 200) {
@@ -513,9 +521,28 @@ public final class TianxiClient {
                     if ((eventLlm == null || eventLlm.isEmpty()) && text.contains("文本长度超限")) {
                         throw new ApiException(400, "上下文长度超限（上游提示：文本长度超限）");
                     }
-                    // 上游拒绝消息结构（如角色未交替）时会返回单条占位事件：id=null、sentenceId=0、llm=null
+                    // 上游拒绝/审核事件：id=null、sentenceId=0、llm=null
                     String eventId = Json.str(data, "id");
                     if ((eventLlm == null || eventLlm.isEmpty()) && (eventId == null || eventId.isEmpty())) {
+                        boolean inputSens = Boolean.TRUE.equals(data.get("inputSensitive"));
+                        boolean outputSens = Boolean.TRUE.equals(data.get("outputSensitive"));
+                        if (inputSens) {
+                            log("[chat] 输入命中审核 model=" + upstreamModelId + " result=" + text);
+                            throw new ApiException(400, "内容被上游安全审核拦截（inputSensitive）：" + text);
+                        }
+                        if (outputSens) {
+                            if (!r.text.isEmpty() || !r.reasoning.isEmpty()) {
+                                // 防撤回：模型已经输出了内容，随后被输出审核撤回，保留已生成内容并正常结束
+                                r.filtered = true;
+                                r.filterType = "outputSensitive";
+                                if (r.finishReason.isEmpty()) r.finishReason = "stop";
+                                log("[chat] 输出命中审核，已保留已生成内容（防撤回） model=" + upstreamModelId
+                                        + " kept_chars=" + r.text.length() + " msg=" + text);
+                                break;
+                            }
+                            log("[chat] 输出命中审核（无正文） model=" + upstreamModelId + " result=" + text);
+                            throw new ApiException(400, "上游内容安全过滤（outputSensitive）：" + text);
+                        }
                         log("[chat] 上游拒绝请求 model=" + upstreamModelId + " event=" + payload);
                         throw new ApiException(502, "上游拒绝请求：" + (text.isEmpty() ? "请稍后重试" : text));
                     }
@@ -555,14 +582,22 @@ public final class TianxiClient {
             } catch (ApiException ae) {
                 lastError = ae;
                 log("[chat] 上游错误 model=" + upstreamModelId + " status=" + ae.status + " msg=" + ae.getMessage());
+                // 部分模型（如混元）在 maxOutputTokens 过小时会直接返回 500：提升到 1024 再试一次
+                String em = String.valueOf(ae.getMessage());
+                if (ae.status == 502 && maxOut < 1024 && em.contains("\"code\":500") && !localEmitted[0]) {
+                    log("[chat] 输出上限 " + maxOut + " 过小疑似触发上游 500，提升至 1024 重试");
+                    maxOut = 1024;
+                    attempt--;
+                    continue;
+                }
                 if ((ae.status >= 400 && ae.status < 500 && ae.status != 401 && ae.status != 403)
-                        || (emitted && localEmitted[0])) {
+                        || localEmitted[0]) {
                     throw ae;
                 }
             } catch (Exception e) {
                 lastError = new ApiException(502, "上游请求失败: " + e);
                 log("[chat] 请求异常 model=" + upstreamModelId + " attempt=" + (attempt + 1) + " err=" + e);
-                if (emitted) throw lastError;
+                if (localEmitted[0]) throw lastError;
             } finally {
                 if (conn != null) conn.disconnect();
             }

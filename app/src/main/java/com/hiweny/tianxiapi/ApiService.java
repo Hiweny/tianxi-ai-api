@@ -40,9 +40,21 @@ public class ApiService extends Service {
     public static volatile int PORT = 8787;
     public static volatile List<TianxiClient.ModelInfo> MODELS = TianxiClient.builtinModels();
     public static volatile ApiRouter ROUTER;
+    public static volatile int CALL_COUNT = 0;
+    public static volatile String LAST_CALL = "";
 
     public static boolean isRunning() {
         return RUNNING;
+    }
+
+    /** 由 ApiRouter 回调：同步 API 调用情况到常驻通知 */
+    public static void onApiCall(String model, boolean ok, long elapsedMs, long tokens, boolean filtered) {
+        CALL_COUNT++;
+        String cost = elapsedMs >= 1000 ? String.format(java.util.Locale.ROOT, "%.1fs", elapsedMs / 1000.0)
+                : elapsedMs + "ms";
+        LAST_CALL = (model == null ? "?" : model) + " " + cost + (ok ? (filtered ? " · 已保留" : "") : " · 失败");
+        ApiService svc = INSTANCE;
+        if (svc != null) svc.postNotificationUpdate();
     }
 
     private HttpServer server;
@@ -125,6 +137,12 @@ public class ApiService extends Service {
                     Log.add(line);
                 }
             });
+            ROUTER.setActivityListener(new ApiRouter.ActivityListener() {
+                @Override
+                public void onChat(String m, boolean ok, long elapsedMs, long tokens, boolean filtered) {
+                    ApiService.onApiCall(m, ok, elapsedMs, tokens, filtered);
+                }
+            });
             HttpServer s = new HttpServer(port, ROUTER, new HttpServer.Logger() {
                 @Override
                 public void log(String line) {
@@ -134,6 +152,8 @@ public class ApiService extends Service {
             s.start();
             server = s;
             RUNNING = true;
+            CALL_COUNT = 0;
+            LAST_CALL = "";
             LAN_IP = firstIp();
             BASE_URL = "http://" + LAN_IP + ":" + port + "/v1";
             LOCAL_URL = "http://127.0.0.1:" + port + "/v1";
@@ -268,8 +288,15 @@ public class ApiService extends Service {
         } else {
             b = new Notification.Builder(this);
         }
-        String title = RUNNING ? "天禧 API 常驻运行中" : "天禧 API 正在启动";
-        String text = RUNNING && !BASE_URL.isEmpty() ? BASE_URL + "  ·  点击打开控制台" : "正在启动本地服务…";
+        String title = RUNNING ? "天禧 API · 运行中" : "天禧 API · 启动中";
+        String text;
+        if (!RUNNING) {
+            text = "正在启动本地服务…";
+        } else if (CALL_COUNT > 0) {
+            text = "端口 " + PORT + " · 已调用 " + CALL_COUNT + " 次 · 最近 " + LAST_CALL;
+        } else {
+            text = PORT + " · " + (BASE_URL.isEmpty() ? "局域网可用" : BASE_URL);
+        }
         b.setContentTitle(title)
                 .setContentText(text)
                 .setSmallIcon(R.drawable.ic_stat)
@@ -285,18 +312,28 @@ public class ApiService extends Service {
         if (Build.VERSION.SDK_INT >= 31) {
             b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         }
-        if (RUNNING) {
-            b.setSubText("常驻通知 · 局域网可用");
-        }
         return b.build();
     }
 
-    private void updateNotification() {
-        try {
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) nm.notify(NOTIF_ID, buildNotification());
-        } catch (Exception ignore) {
+    private final Runnable notifyRunnable = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) nm.notify(NOTIF_ID, buildNotification());
+            } catch (Exception ignore) {
+            }
         }
+    };
+
+    private void updateNotification() {
+        ui.removeCallbacks(notifyRunnable);
+        notifyRunnable.run();
+    }
+
+    private void postNotificationUpdate() {
+        ui.removeCallbacks(notifyRunnable);
+        ui.postDelayed(notifyRunnable, 250);
     }
 
     @Override
@@ -307,11 +344,15 @@ public class ApiService extends Service {
             try {
                 Intent restart = new Intent(this, ApiService.class);
                 restart.setAction(ACTION_RESTART);
-                PendingIntent pi = PendingIntent.getService(this, 3, restart,
+                PendingIntent pi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                        ? PendingIntent.getForegroundService(this, 3, restart,
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT)
+                        : PendingIntent.getService(this, 3, restart,
                         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
                 AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
                 if (am != null) {
-                    am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, android.os.SystemClock.elapsedRealtime() + 1200, pi);
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                            android.os.SystemClock.elapsedRealtime() + 1200, pi);
                 }
             } catch (Exception ignore) {
             }

@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
     public static final String ACTION_AUTO_START = "com.hiweny.tianxiapi.action.START_SERVICE";
 
     private View dot;
-    private TextView statusText, baseUrl, localUrl, btnToggle, modelCount, modelSummary, logView, notifyHint;
+    private TextView statusText, baseUrl, localUrl, btnToggle, modelCount, modelSummary, selectedMeta, logView, notifyHint;
     private EditText port, apiKey;
     private Spinner modelSpinner;
     private CheckBox switchBoot;
@@ -152,6 +152,7 @@ public class MainActivity extends Activity {
         btnToggle = findViewById(R.id.btnToggle);
         modelCount = findViewById(R.id.modelCount);
         modelSummary = findViewById(R.id.modelSummary);
+        selectedMeta = findViewById(R.id.selectedMeta);
         logView = findViewById(R.id.logView);
         logScroll = findViewById(R.id.logScroll);
         notifyHint = findViewById(R.id.notifyHint);
@@ -277,6 +278,7 @@ public class MainActivity extends Activity {
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 if (!spinnerReady || position < 0 || position >= models.size()) return;
                 selectedModelId = models.get(position).id;
+                refreshModelSummary();
                 saveConfig(true);
             }
 
@@ -650,6 +652,29 @@ public class MainActivity extends Activity {
         }
         if (models.size() > max) sb.append(" · 等 ").append(models.size()).append(" 个");
         modelSummary.setText(sb.toString());
+        if (selectedMeta != null) {
+            TianxiClient.ModelInfo sel = null;
+            for (TianxiClient.ModelInfo m : models) {
+                if (m.id.equals(selectedModelId)) { sel = m; break; }
+            }
+            selectedMeta.setText(sel == null ? "当前模型：—" : modelMetaText(sel));
+        }
+    }
+
+    private static String modelMetaText(TianxiClient.ModelInfo m) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("当前：").append(m.id);
+        if (m.contextLength > 0) {
+            int k = m.contextLength;
+            String ctx = k >= 1000 ? (Math.round(k / 1000.0 * 10) / 10.0 + "").replace(".0", "") + "K" : k + "";
+            sb.append(" · 上下文 ").append(ctx);
+        }
+        sb.append(" · 输出 ").append(Math.max(1, m.maxOutputTokens / 1024)).append("K");
+        sb.append(" · 工具 ").append(m.supportsTools ? "✓" : "✗");
+        sb.append(" · 识图 ").append(m.supportsVision ? "✓" : "✗");
+        sb.append(" · 推理 ").append(m.supportsReasoning ? "✓" : "✗");
+        sb.append(" · 流式 ").append(m.supportsStreaming ? "✓" : "✗");
+        return sb.toString();
     }
 
     private void showModelsDialog() {
@@ -662,7 +687,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < list.size(); i++) {
             TianxiClient.ModelInfo m = list.get(i);
             items[i] = (m.shortName == null ? m.name : m.shortName)
-                    + "\n" + m.id
+                    + "\n" + m.id + " · " + modelMetaText(m).replace("当前：" + m.id + " · ", "")
                     + (m.description == null || m.description.isEmpty() ? "" : "\n" + m.description);
         }
         new AlertDialog.Builder(this)

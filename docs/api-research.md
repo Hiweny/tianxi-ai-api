@@ -11,7 +11,7 @@
 | 多轮连续对话 | ✅ 11/11 模型通过（通过完整 history 回放，模型能记住前文暗号） |
 | 工具调用（文本协议） | ✅ 11/11 模型能按 `<tool_calls>[...]</tool_calls>` 输出正确的 `get_weather({"city":"北京"})` |
 | 工具结果回传后继续回答 | ✅ 11/11 模型能根据工具结果给出自然语言结论 |
-| 无需工具时不乱调工具 | ✅ 11/11 模型在 `1+1` 问题上直接回答 `2`，未输出 tool_calls |
+| 无需工具时不乱调工具 | ✅ 10/11 直接回答 `2`；千问3.8-Max 在提供 `calc` 工具时会调用 `calc({"expression":"1+1"})`（合理行为） |
 | system 角色 | ⚠️ 上游不接受 `role=system`；本服务会把它前置合并到首条用户消息，实测生效（“每句话以喵结尾”） |
 | 上下文长度 | ⚠️ 差异很大：从约 17K 到 256K+ token 不等，详见第 2 节 |
 | 限流 | 20 并发请求全部 200，未观察到 429；但 `Hy3-Preview` 偶发上游 500 |
@@ -121,3 +121,53 @@
 5. 流式输出中若上游返回 `reasoningContent`，本服务会作为 `delta.reasoning_content` 下发，非流式放在 `message.reasoning_content`，兼容 DeepSeek 系客户端；
 6. 由于 `system` 被合并到首条用户消息，极少数对“系统/用户边界”敏感的提示词效果可能略有差异；
 7. 上下文上限因模型而异，客户端应控制历史长度；推荐由调用方按第 2 节档位截断。
+
+## 8. v1.3 补充实测（2026-12-24）
+
+### 8.1 图片 / 文件上传与识图
+
+| 测试项 | 结果 |
+| --- | --- |
+| `aigc-file-service` 上传接口（游客 Token + RSA 签名） | ✅ 可上传成功：`POST /rest/v3/file/upload/init` → `PUT uploadUrl` → `POST /rest/v3/file/metadata`，返回 `fileId` / `fileUrl` |
+| 图片引用进模型广场对话 | ❌ 不生效。`messages[].file` 放在消息顶层时上游直接返回 `{"code":500,"message":null}`；`file`/`files`/`images` 放进 `content` 时请求能返回，但模型明确回答“看不到图片/没有提供图片” |
+| 11 个模型识图 | ❌ 全部为纯文本模型（`supports_vision=false`） |
+| 结论 | 模型广场 11 个模型不支持识图/文件问答；APK 内上传链路服务于其他 Agent（文件问答/识图技能），与本接口无关。OpenAI 兼容层在 `/v1/models` 中如实标注 `supports_vision=false`、`input_modalities=["text"]`，图片输入会转为文本提示占位 |
+
+### 8.2 思考回传（reasoning）
+
+- 上游响应事件结构里本来就有 `reasoningContent` 字段，但模型广场这 11 个模型在所有实测中均返回空字符串（包括 DeepSeek-V4FlA、混元-Hy3-Preview）。
+- 尝试给 HTTP 请求附加 `enableDeepThink` / `enable_deep_think` / `deepThink` 也没有触发 `reasoningContent`；H5 模型广场页面本身也不发送深度思考开个关。
+- 因此模型元数据改为 `supports_reasoning=false`；网关仍然保留逻辑：一旦上游未来返回 `reasoningContent`，流式会以 `delta.reasoning_content`、非流式以 `message.reasoning_content` 透传。
+
+### 8.3 内容审核与“撤回”行为
+
+| 触发点 | 上游行为 | 网关处理 |
+| --- | --- | --- |
+| 输入敏感（`inputSensitive=true`） | 不生成内容，直接返回单条事件：`result="换个话题试试吧。"`、`llm=null`、`sentenceId=0`、`needClearHistory=true` | 不重试，返回 `HTTP 400`，`code=content_filter` |
+| 输出敏感（`outputSensitive=true`） | 模型可能已经流式输出部分正文，随后上游下发 `result="请换个话题试试吧。"` 的撤回事件（同样 `needClearHistory=true`） | **防撤回**：保留已经生成的内容并正常结束（`finish_reason=stop`），不把撤回文案混入正文；未生成任何正文时返回 `HTTP 400 content_filter` |
+| 消息结构非法（角色未交替） | 返回 `result="请稍后重试"` 占位事件 | 先由消息规范化避免；仍出现时按 `502` 重试 |
+
+此前 v1.2 在输出审核后抛错并重试，导致客户端看到“一段正文 + 又一段回答/拒绝”，v1.3 已修复。
+
+### 8.4 工具协议回归（全量 11 模型）
+
+测试集：`get_weather(city, unit)` + `calc(expression)` 两个工具；4 个场景：
+1. 单工具调用（北京天气）
+2. 工具结果回传（`role=tool`）后继续自然语言回答
+3. 无关问题（只回复 1+1）
+4. 流式 + 并行双工具（天气 + 计算）
+
+结果（原始数据 `docs/data/tool_bench.json`）：
+
+- 11/11 在单工具场景都能正确调用 `get_weather({"city":"北京"})`（混元在 `max_tokens` 较小时上游会 500，已加自动提升到 1024 重试，复测通过）
+- 11/11 工具结果回传后均能给出正确的自然语言结论
+- 11/11 流式并行调用都能一次性输出两个 `tool_calls`（`finish_reason=tool_calls`）
+- 千问3.8-Max 在 1+1 场景调用了 `calc`，属于模型自行使用工具的合理行为，不视为误调用
+
+### 8.5 流式与响应速度
+
+- v1.2 在 `tools=true` 时是整段缓冲后再一次性切块下发（表现为“只有非流式”）；v1.3 改为真实流式：
+  - 上游返回 HTTP 200 后立即发送 SSE 响应头与 `role` 分片；
+  - 正文分片实时下发；`<tool_calls>` 标记通过 `StreamGate` 拦截不进正文，结束时再以 `tool_calls` 增量下发；
+  - 首字延迟仍主要取决于上游模型（2–3s），但客户端能立即进入流式状态并逐字显示。
+- 重试时不再每次强制刷新游客 Token（仅在 401/403 时刷新），减少一次约 0.5–1s 的额外网络往返。

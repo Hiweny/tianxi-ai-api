@@ -65,7 +65,7 @@
                 android:paddingTop="4dp"
                 android:paddingRight="10dp"
                 android:paddingBottom="4dp"
-                android:text="v1.2"
+                android:text="v1.3"
                 android:textColor="@color/muted"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -481,6 +481,20 @@
                 android:text="正在加载模型列表…"
                 android:textColor="@color/text_soft"
                 android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/selectedMeta"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_inner"
+                android:paddingLeft="12dp"
+                android:paddingTop="8dp"
+                android:paddingRight="12dp"
+                android:paddingBottom="8dp"
+                android:text="当前模型：—"
+                android:textColor="@color/muted"
+                android:textSize="11sp" />
         </LinearLayout>
 
         <!-- 日志卡 -->

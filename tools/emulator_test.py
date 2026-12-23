@@ -49,6 +49,17 @@ def main():
     check("model metadata supports_vision", first.get("supports_vision") is False)
     check("model metadata capabilities", isinstance(first.get("capabilities"), dict) and first["capabilities"].get("tool_call") is True)
     check("model metadata performance", isinstance(first.get("performance"), dict), first.get("performance"))
+    check("model metadata architecture", isinstance(first.get("architecture"), dict) and first["architecture"].get("modality") == "text->text", first.get("architecture"))
+    check("model metadata top_provider", isinstance(first.get("top_provider"), dict) and first["top_provider"].get("context_length", 0) > 0, first.get("top_provider"))
+    check("model metadata supported_parameters", "tools" in (first.get("supported_parameters") or []), first.get("supported_parameters"))
+    check("model metadata permission", isinstance(first.get("permission"), list) and len(first["permission"]) > 0, first.get("permission"))
+    check("model metadata max_completion_tokens", first.get("max_completion_tokens", 0) > 0, first.get("max_completion_tokens"))
+
+    # 1b. model detail + alias
+    r = requests.get(BASE + "/v1/models/" + requests.utils.quote("通义千问-3.8-Max"), headers=H, timeout=20)
+    check("GET /v1/models/{id}", r.status_code == 200 and r.json().get("id") == "通义千问-3.8-Max", r.text[:160])
+    r = requests.get(BASE + "/api/models", headers=H, timeout=20)
+    check("GET /api/models alias", r.status_code == 200 and len(r.json().get("data", [])) >= 11, r.status_code)
 
     # 2. non-stream chat with Chinese model name
     r = requests.post(BASE + "/v1/chat/completions", headers=H, json={
@@ -121,6 +132,63 @@ def main():
     if tcs:
         check("tools function name", tcs[0]["function"]["name"] == "get_weather", tcs[0])
         check("tools arguments city", "北京" in tcs[0]["function"]["arguments"], tcs[0]["function"]["arguments"])
+
+    # 4b. streaming tools: content 实时流式 + tool_calls 增量 + finish_reason=tool_calls
+    r = requests.post(BASE + "/v1/chat/completions", headers=H, json={
+        "model": "通义千问-3.8-Max", "stream": True, "tools": tools,
+        "messages": [{"role": "user", "content": "上海今天天气怎么样？"}], "max_tokens": 256,
+    }, stream=True, timeout=120)
+    stream_tc = {}
+    stream_finish = None
+    for raw in r.iter_lines(decode_unicode=False):
+        if not raw:
+            continue
+        line = raw.decode("utf-8", "replace")
+        if not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if payload == "[DONE]":
+            break
+        try:
+            o = json.loads(payload)
+        except Exception:
+            continue
+        ch = o.get("choices") or []
+        if not ch:
+            continue
+        d = ch[0].get("delta") or {}
+        for tc in d.get("tool_calls") or []:
+            e = stream_tc.setdefault(tc.get("index", 0), {"id": "", "name": "", "arguments": ""})
+            e["id"] = tc.get("id") or e["id"]
+            fn = tc.get("function") or {}
+            e["name"] += fn.get("name") or ""
+            e["arguments"] += fn.get("arguments") or ""
+        if ch[0].get("finish_reason"):
+            stream_finish = ch[0]["finish_reason"]
+    check("stream tools finish_reason", stream_finish == "tool_calls", stream_finish)
+    check("stream tools tool_calls", bool(stream_tc) and list(stream_tc.values())[0]["name"] == "get_weather",
+          stream_tc)
+    if stream_tc:
+        first_tc = list(stream_tc.values())[0]
+        check("stream tools args city", "上海" in first_tc["arguments"], first_tc["arguments"])
+        # 工具结果回传（非流式）
+        msgs = [
+            {"role": "user", "content": "上海今天天气怎么样？"},
+            {"role": "assistant", "content": None, "tool_calls": [{
+                "id": first_tc["id"], "type": "function",
+                "function": {"name": first_tc["name"], "arguments": first_tc["arguments"]}}]},
+            {"role": "tool", "tool_call_id": first_tc["id"], "name": first_tc["name"],
+             "content": "{\"temperature\":22,\"condition\":\"多云\"}"},
+        ]
+        r = requests.post(BASE + "/v1/chat/completions", headers=H, json={
+            "model": "通义千问-3.8-Max", "messages": msgs, "tools": tools, "max_tokens": 256,
+        }, timeout=120)
+        c2 = ""
+        try:
+            c2 = r.json()["choices"][0]["message"].get("content") or ""
+        except Exception:
+            pass
+        check("stream tools followup", r.status_code == 200 and len(c2.strip()) > 0, (r.status_code, c2[:80]))
 
     # 5. legacy completions
     r = requests.post(BASE + "/v1/completions", headers=H, json={

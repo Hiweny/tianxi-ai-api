@@ -324,7 +324,7 @@ pip install requests cryptography
 python3 clients/python/tianxi_ai_client.py list
 
 # 调用指定模型
-python3 clients/python/tianxi_ai_client.py chat aly-20260806105240-nmzkl "用一句话介绍你自己"
+python3 clients/python/tianxi_ai_client.py chat 通义千问-3.8-Max "用一句话介绍你自己"
 
 # 指定任意 15 位 IMEI 作为游客身份
 python3 clients/python/tianxi_ai_client.py --imei 868888888888888 chat hsyq-20260522142305-mgzmh "你好"

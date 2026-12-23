@@ -78,15 +78,16 @@ jobs:
             TEST_RC=0
             python3 tools/emulator_test.py || TEST_RC=$?
             SDK_RC=99
-            if [ $TEST_RC -eq 0 ]; then
-              SDK_RC=0
-              python3 tools/sdk_emulator_test.py || SDK_RC=$?
-            fi
+            [ "$TEST_RC" = "0" ] && { SDK_RC=0; python3 tools/sdk_emulator_test.py || SDK_RC=$?; }
             adb logcat -d -s TianxiApi:* > out/logcat.txt || true
             adb shell dumpsys activity services com.hiweny.tianxiapi > out/service-dump.txt || true
             adb shell dumpsys notification --noredact > out/notification-dump.txt || true
+            adb shell cmd uimode night yes || true
+            sleep 2
+            adb exec-out screencap -p > out/04-dark.png || true
+            adb shell cmd uimode night no || true
             echo "Test exit codes: e2e=$TEST_RC sdk=$SDK_RC"
-            if [ $TEST_RC -ne 0 ]; then exit $TEST_RC; fi
+            [ "$TEST_RC" = "0" ] || exit $TEST_RC
             exit $SDK_RC
 
       - name: Upload screenshots and logs

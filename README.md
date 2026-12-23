@@ -123,7 +123,7 @@ mkdir -p /tmp/txout
 javac -encoding UTF-8 -d /tmp/txout \
   $(find app/src/main/java/com/hiweny/tianxiapi/core app/src/main/java/com/hiweny/tianxiapi/server -name '*.java') \
   tools/JvmServerMain.java
-java -cp /tmp/txout JvmServerMain 18787 aly-20260806105240-nmzkl sk-tianxi
+java -cp /tmp/txout JvmServerMain 18787 "通义千问-3.8-Max" sk-tianxi
 ```
 
 然后访问 `http://127.0.0.1:18787/v1`。

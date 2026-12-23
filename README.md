@@ -6,11 +6,13 @@
 
 ## 特性
 
-- **OpenAI 兼容**：`/v1/models`、`/v1/chat/completions`，支持流式 SSE、多轮 messages、`stream_options.include_usage`（已用官方 `openai` Python SDK 验证非流式、流式与 tools 调用）；
+- **OpenAI 兼容**：`/v1/models`、`/v1/chat/completions`、`/v1/completions`、`/v1/responses`、`/v1/usage`、`/dashboard/billing/*`；支持流式 SSE、多轮 messages、`stream_options.include_usage`（已用官方 `openai` Python SDK 验证 Chat 与 Responses 的非流式/流式/tools 调用）；
+- **中文模型名称**：`/v1/models` 的 `id` 直接使用模型广场的中文名称（如 `通义千问-3.8-Max`），同时兼容旧的 `aly-...` 内部 ID 作为别名；
+- **丰富模型元数据**：`/v1/models` 返回上下文长度、最大输出、`supports_vision` / `supports_tools` / `supports_reasoning`、`capabilities`、`parameters`、实测 `performance`、以及 `usage` 可用性信息；
 - **工具调用**：支持 OpenAI `tools` / `tool_calls` / `tool_choice`（文本协议注入 + 宽容解析，11 个模型实测全部可用）；
 - **模型广场**：自动拉取模型列表，共 6 个分类、11 个去重模型，也可在 App 内切换默认模型；
 - **局域网共享**：监听 `0.0.0.0`，同一 Wi-Fi 下的电脑/其他手机可直接调用；可设置 API Key；
-- **后台保活**：前台服务 + 常驻通知 + WakeLock/WiFiLock + 15 分钟看门狗 + 开机自启 + 电池优化白名单；
+- **后台保活**：前台服务 + 常驻通知（`FOREGROUND_SERVICE_IMMEDIATE`、不可忽略、通知权限引导）+ WakeLock/WiFiLock + 15 分钟看门狗 + 开机自启 + 电池优化白名单；
 - **界面**：单页卡片式 UI，自动适配浅色/深色模式，深色线性启动图标；
 - **零第三方依赖**：Android 端纯 Java + 系统 API，APK 体积小；GitHub Actions 自动构建并发布 Release；
 - **可脱离 APK**：Python 客户端内嵌签名私钥与 AES 参数，可独立调用模型广场；也可直接复用本仓库的纯 Java 协议层（`com.hiweny.tianxiapi.core`）。
@@ -37,7 +39,7 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://192.168.1.100:8787/v1", api_key="sk-tianxi")
 resp = client.chat.completions.create(
-    model="aly-20260806105240-nmzkl",
+    model="通义千问-3.8-Max",
     messages=[{"role": "user", "content": "你好，介绍一下你自己"}],
 )
 print(resp.choices[0].message.content)
@@ -49,8 +51,10 @@ print(resp.choices[0].message.content)
 curl http://127.0.0.1:8787/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-tianxi" \
-  -d '{"model":"aly-20260806105240-nmzkl","messages":[{"role":"user","content":"你好"}]}'
+  -d '{"model":"通义千问-3.8-Max","messages":[{"role":"user","content":"你好"}]}'
 ```
+
+也可直接使用 `/v1/responses`、`/v1/completions`、`/v1/usage`，详见 [`docs/openai-api.md`](docs/openai-api.md)。
 
 接口详情、工具调用示例、错误码见 [`docs/openai-api.md`](docs/openai-api.md)。
 
@@ -58,19 +62,19 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 
 当前模型广场（2026-12-23 实测）：6 个分类、11 个去重模型。
 
-| 模型 | modelId | 实测上下文 | TTFT / 吞吐 | 工具调用 | 多轮 |
-| --- | --- | ---: | ---: | :---: | :---: |
-| 通义千问-3.8-Max | `aly-20260806105240-nmzkl` | ≥ 256K | 2.41s / 38.9 tok/s | ✅ | ✅ |
-| 豆包Seed2.1Turbo | `hsyq-20260803105938-dqnbb` | ≥ 145K | 3.78s / 38.6 tok/s | ✅ | ✅ |
-| 智谱-GLM-5.2 | `aly-20260827113442-bpccz` | ≥ 96K | 1.82s / 40.9 tok/s | ✅ | ✅ |
-| 智谱-GLM-5.1 | `aly-20260522161801-rrfpk` | ≥ 90K | 1.79s / 60.1 tok/s | ✅ | ✅ |
-| 混元-Hy3-Preview | `tx-20260522161615-bjfqj` | ≥ 17K | 1.71s / 69.2 tok/s | ✅ | ✅ |
-| 通义千问-3.7-Max | `aly-20260803135229-jgizy` | ≥ 256K | 2.02s / 40.5 tok/s | ✅ | ✅ |
-| DeepSeek-V4FlA | `hsyq-20260522142305-mgzmh` | ≥ 283K | 3.26s / 67.0 tok/s | ✅ | ✅ |
-| 通义千问-3.7-Plus | `aly-20260611104321-cxtjy` | ≥ 256K | 2.32s / 53.5 tok/s | ✅ | ✅ |
-| 豆包-Seed2.0Lite | `hsyq-20260318143756-drvhm` | ≥ 90K | 2.71s / 41.2 tok/s | ✅ | ✅ |
-| 豆包-Seed2.0Mini | `hsyq-20260408171910-zwugp` | ≥ 27K | 1.47s / 87.3 tok/s | ✅ | ✅ |
-| 智谱-GLM-5 | `aly-20260312135112-ztgqw` | ≥ 145K | 1.83s / 41.2 tok/s | ✅ | ✅ |
+| 调用名（`/v1/models` 的 id） | 上游 modelId | 实测上下文 | TTFT / 吞吐 | 工具调用 | 识图 | 多轮 |
+| --- | --- | ---: | ---: | :---: | :---: | :---: |
+| 通义千问-3.8-Max | `aly-20260806105240-nmzkl` | ≥ 256K | 2.41s / 38.9 tok/s | ✅ | ❌ | ✅ |
+| 豆包Seed2.1Turbo | `hsyq-20260803105938-dqnbb` | ≥ 145K | 3.78s / 38.6 tok/s | ✅ | ❌ | ✅ |
+| 智谱-GLM-5.2 | `aly-20260827113442-bpccz` | ≥ 96K | 1.82s / 40.9 tok/s | ✅ | ❌ | ✅ |
+| 智谱-GLM-5.1 | `aly-20260522161801-rrfpk` | ≥ 90K | 1.79s / 60.1 tok/s | ✅ | ❌ | ✅ |
+| 混元-Hy3-Preview | `tx-20260522161615-bjfqj` | ≥ 17K | 1.71s / 69.2 tok/s | ✅ | ❌ | ✅ |
+| 通义千问-3.7-Max | `aly-20260803135229-jgizy` | ≥ 256K | 2.02s / 40.5 tok/s | ✅ | ❌ | ✅ |
+| DeepSeek-V4FlA | `hsyq-20260522142305-mgzmh` | ≥ 280K | 3.26s / 67.0 tok/s | ✅ | ❌ | ✅ |
+| 通义千问-3.7-Plus | `aly-20260611104321-cxtjy` | ≥ 256K | 2.32s / 53.5 tok/s | ✅ | ❌ | ✅ |
+| 豆包-Seed2.0Lite | `hsyq-20260318143756-drvhm` | ≥ 90K | 2.71s / 41.2 tok/s | ✅ | ❌ | ✅ |
+| 豆包-Seed2.0Mini | `hsyq-20260408171910-zwugp` | ≥ 27K | 1.47s / 87.3 tok/s | ✅ | ❌ | ✅ |
+| 智谱-GLM-5 | `aly-20260312135112-ztgqw` | ≥ 145K | 1.83s / 41.2 tok/s | ✅ | ❌ | ✅ |
 
 - “实测上下文”为唯一暗号长文测试通过的最大 prompt tokens；`≥` 表示只测到该值，并非标称上限。
 - 工具调用 11/11 通过（工具调用 → 工具结果回传 → 最终回答），无需工具的问题不会误调用。
@@ -129,7 +133,7 @@ java -cp /tmp/txout JvmServerMain 18787 aly-20260806105240-nmzkl sk-tianxi
 ```bash
 pip install requests cryptography
 python3 clients/python/tianxi_ai_client.py list
-python3 clients/python/tianxi_ai_client.py chat aly-20260806105240-nmzkl "你好"
+python3 clients/python/tianxi_ai_client.py chat 通义千问-3.8-Max "你好"
 ```
 
 不依赖 APK、不依赖本机服务；可以与 Android 端互为验证。
@@ -140,13 +144,14 @@ python3 clients/python/tianxi_ai_client.py chat aly-20260806105240-nmzkl "你好
 - 推送 `v*` 标签（如 `v1.0.0`）会创建 GitHub Release 并附上 APK；
 - 发布密钥：`keystore/tianxiapi.jks`（storePassword / keyPassword：`tianxiapi123`，alias：`tianxiapi`）。
 
-## 参考与致谢
+## 参考与设计依据
 
-本项目在工程实现上参考了作者已有的几个开源项目：
+接口与元数据设计参考了通用 OpenAI 网关项目与官方规范：
 
-- [wenxin-web-api](https://github.com/Hiweny/wenxin-web-api)：纯 Java 零依赖 Android HTTP 服务、ToolBridge 工具协议解析、前台服务保活与通知、单页控制台 UI；
-- [ds-free-api-android](https://github.com/Hiweny/ds-free-api-android)：Android APK 打包与 GitHub Actions 构建发布流程；
-- [deepseek-web-api](https://github.com/Hiweny/deepseek-web-api)：OpenAI 兼容 API 的 Android 封装思路。
+- OpenAI API 规范（Chat Completions / Completions / Responses / Models / Usage）
+- [New API](https://github.com/QuantumNous/new-api)：模型广场元数据（上下文、能力、端点、定价）与 `/v1/responses` 等兼容接口
+- [LiteLLM](https://github.com/BerriAI/litellm)：统一 `/chat/completions`、`/responses`、`/embeddings`、`/images`、`/audio` 等路由与响应格式
+- 主流反代封装项目的通用做法：模型别名解析、流式 SSE 透传、工具调用协议适配、用量统计与错误码映射
 
 ## 免责声明
 

@@ -20,19 +20,25 @@ def main():
     if start >= 0:
         content = content[start:]
     root = ET.fromstring(content)
-    for node in root.iter("node"):
-        text = node.attrib.get("text", "")
-        desc = node.attrib.get("content-desc", "")
-        if target in text or target in desc:
-            b = node.attrib.get("bounds", "")
-            m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", b)
-            if not m:
-                continue
-            x1, y1, x2, y2 = map(int, m.groups())
-            cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-            print(f"tap '{target}' at ({cx},{cy}) bounds={b}")
-            subprocess.run(["adb", "shell", "input", "tap", str(cx), str(cy)], check=False)
-            return
+    def tap_node(node):
+        b = node.attrib.get("bounds", "")
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", b)
+        if not m:
+            return False
+        x1, y1, x2, y2 = map(int, m.groups())
+        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        print(f"tap '{target}' at ({cx},{cy}) bounds={b}")
+        subprocess.run(["adb", "shell", "input", "tap", str(cx), str(cy)], check=False)
+        return True
+
+    # 优先精确匹配，避免点到包含同样文字的提示语
+    for exact in (True, False):
+        for node in root.iter("node"):
+            text = node.attrib.get("text", "")
+            desc = node.attrib.get("content-desc", "")
+            hit = (text == target or desc == target) if exact else (target in text or target in desc)
+            if hit and tap_node(node):
+                return
     print(f"text not found: {target}", file=sys.stderr)
     sys.exit(1)
 

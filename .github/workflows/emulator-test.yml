@@ -76,14 +76,12 @@ jobs:
             adb exec-out screencap -p > out/03-notification.png
             adb shell cmd statusbar collapse
 
-            set +e
-            python3 tools/emulator_test.py
-            TEST_RC=$?
+            TEST_RC=0
+            python3 tools/emulator_test.py || TEST_RC=$?
+            SDK_RC=99
             if [ $TEST_RC -eq 0 ]; then
-              python3 tools/sdk_emulator_test.py
-              SDK_RC=$?
-            else
-              SDK_RC=99
+              SDK_RC=0
+              python3 tools/sdk_emulator_test.py || SDK_RC=$?
             fi
             adb logcat -d -s TianxiApi:* > out/logcat.txt || true
             adb shell dumpsys activity services com.hiweny.tianxiapi > out/service-dump.txt || true

@@ -461,6 +461,7 @@ public final class TianxiClient {
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                 conn.setRequestProperty("Accept", "text/event-stream");
                 conn.setRequestProperty("User-Agent", USER_AGENT);
+                conn.setRequestProperty("Accept-Encoding", "identity");
                 conn.setRequestProperty("Authorization", "Bearer " + tok);
                 conn.setRequestProperty("user_token", tok);
                 conn.setRequestProperty("device_id", imei);
@@ -612,6 +613,7 @@ public final class TianxiClient {
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setRequestProperty("Accept", "application/json");
             conn.setRequestProperty("User-Agent", USER_AGENT);
+            conn.setRequestProperty("Accept-Encoding", "identity");
             if (token != null && !token.isEmpty()) {
                 conn.setRequestProperty("Authorization", "Bearer " + token);
             }

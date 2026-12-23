@@ -65,7 +65,7 @@
                 android:paddingTop="4dp"
                 android:paddingRight="10dp"
                 android:paddingBottom="4dp"
-                android:text="v1.0"
+                android:text="v1.1"
                 android:textColor="@color/muted"
                 android:textSize="11sp" />
         </LinearLayout>

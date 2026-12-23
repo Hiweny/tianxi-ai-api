@@ -1,0 +1,17 @@
+{
+  "tested_at": "2026-12-23",
+  "method": "唯一暗号 ZT-7391-海豚座 置于长文本开头，末尾提问暗号；通过表示模型正确召回；promptTokens 为上游 usage 返回的输入 token 数",
+  "results": [
+    {"modelId": "aly-20260806105240-nmzkl", "name": "通义千问-3.8-Max", "max_verified_prompt_tokens": 256264, "verified_status": "pass", "notes": "500K 级请求 180s 未返回"},
+    {"modelId": "aly-20260803135229-jgizy", "name": "通义千问-3.7-Max", "max_verified_prompt_tokens": 256264, "verified_status": "pass"},
+    {"modelId": "aly-20260611104321-cxtjy", "name": "通义千问-3.7-Plus", "max_verified_prompt_tokens": 256264, "verified_status": "pass"},
+    {"modelId": "hsyq-20260522142305-mgzmh", "name": "DeepSeek-V4FlA", "max_verified_prompt_tokens": 283705, "verified_status": "pass"},
+    {"modelId": "hsyq-20260803105938-dqnbb", "name": "豆包Seed2.1Turbo", "max_verified_prompt_tokens": 145298, "verified_status": "pass", "notes": "约 230K 级请求返回文本长度超限"},
+    {"modelId": "aly-20260312135112-ztgqw", "name": "智谱-GLM-5", "max_verified_prompt_tokens": 145261, "verified_status": "pass"},
+    {"modelId": "aly-20260827113442-bpccz", "name": "智谱-GLM-5.2", "max_verified_prompt_tokens": 96499, "verified_status": "pass", "notes": "约 100K 级请求返回文本长度超限"},
+    {"modelId": "aly-20260522161801-rrfpk", "name": "智谱-GLM-5.1", "max_verified_prompt_tokens": 90825, "verified_status": "pass", "notes": "约 109K 级请求返回文本长度超限"},
+    {"modelId": "hsyq-20260318143756-drvhm", "name": "豆包-Seed2.0Lite", "max_verified_prompt_tokens": 90846, "verified_status": "pass", "notes": "约 109K 级请求返回文本长度超限"},
+    {"modelId": "hsyq-20260408171910-zwugp", "name": "豆包-Seed2.0Mini", "max_verified_prompt_tokens": 27296, "verified_status": "pass", "notes": "约 32K 级请求返回文本长度超限"},
+    {"modelId": "tx-20260522161615-bjfqj", "name": "混元-Hy3-Preview", "max_verified_prompt_tokens": 17030, "verified_status": "pass", "notes": "30K 级请求返回文本长度超限"}
+  ]
+}

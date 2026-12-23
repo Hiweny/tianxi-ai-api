@@ -6,7 +6,7 @@
 
 ## 特性
 
-- **OpenAI 兼容**：`/v1/models`、`/v1/chat/completions`，支持流式 SSE、多轮 messages、`stream_options.include_usage`；
+- **OpenAI 兼容**：`/v1/models`、`/v1/chat/completions`，支持流式 SSE、多轮 messages、`stream_options.include_usage`（已用官方 `openai` Python SDK 验证非流式、流式与 tools 调用）；
 - **工具调用**：支持 OpenAI `tools` / `tool_calls` / `tool_choice`（文本协议注入 + 宽容解析，11 个模型实测全部可用）；
 - **模型广场**：自动拉取模型列表，共 6 个分类、11 个去重模型，也可在 App 内切换默认模型；
 - **局域网共享**：监听 `0.0.0.0`，同一 Wi-Fi 下的电脑/其他手机可直接调用；可设置 API Key；

@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
@@ -46,6 +47,8 @@ import java.util.List;
 import java.util.Map;
 
 public class MainActivity extends Activity {
+
+    public static final String ACTION_AUTO_START = "com.hiweny.tianxiapi.action.START_SERVICE";
 
     private View dot;
     private TextView statusText, baseUrl, localUrl, btnToggle, modelCount, modelSummary, logView, notifyHint;
@@ -139,6 +142,7 @@ public class MainActivity extends Activity {
         int bg = getColor(R.color.bg);
         w.setStatusBarColor(bg);
         w.setNavigationBarColor(bg);
+        applySystemBarIcons(w);
         setContentView(R.layout.activity_main);
 
         dot = findViewById(R.id.dot);
@@ -305,6 +309,34 @@ public class MainActivity extends Activity {
         ensureNotificationPermission();
         refreshState();
         ui.post(stateTick);
+
+        // 供自动化测试/快捷方式使用：带 action 启动时直接开启服务
+        if (getIntent() != null && ACTION_AUTO_START.equals(getIntent().getAction())) {
+            ui.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (!ApiService.isRunning()) {
+                        saveConfig(false);
+                        startApiService();
+                    }
+                }
+            }, 300);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBarIcons(Window w) {
+        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        int flags = w.getDecorView().getSystemUiVisibility();
+        if (night) {
+            flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        } else {
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        w.getDecorView().setSystemUiVisibility(flags);
     }
 
     @Override

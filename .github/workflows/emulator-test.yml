@@ -59,10 +59,10 @@ jobs:
             sleep 5
             adb exec-out screencap -p > out/01-home.png
 
-            adb shell uiautomator dump /sdcard/ui.xml
-            adb pull /sdcard/ui.xml /tmp/ui.xml
-            python3 tools/tap_text.py /tmp/ui.xml "启动服务"
+            # 通过 action 直接唤起服务（与按钮点击走同一套 startApiService 逻辑）
+            adb shell am start -n com.hiweny.tianxiapi/.MainActivity -a com.hiweny.tianxiapi.action.START_SERVICE
             sleep 10
+            adb exec-out screencap -p > out/02-running.png
 
             adb forward tcp:18787 tcp:8787
             echo "=== service state ==="
@@ -70,7 +70,6 @@ jobs:
             echo "=== notification state ==="
             adb shell dumpsys notification --noredact | grep -E "天禧 API|tianxi_api_foreground|com.hiweny.tianxiapi" | head -30 || true
 
-            adb exec-out screencap -p > out/02-running.png
             adb shell cmd statusbar expand-notifications
             sleep 2
             adb exec-out screencap -p > out/03-notification.png

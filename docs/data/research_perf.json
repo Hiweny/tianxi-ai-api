@@ -1,0 +1,188 @@
+{
+  "aly-20260806105240-nmzkl": {
+    "name": "通义千问-3.8-Max",
+    "result": {
+      "status": 200,
+      "ttft": 2.41,
+      "total": 8.22,
+      "chars": 308,
+      "chunks": 74,
+      "usage": {
+        "prompt_tokens": 34,
+        "completion_tokens": 226,
+        "total_tokens": 260
+      },
+      "finish": "stop",
+      "sample": "秋天的清晨，是被一层薄凉的雾轻轻唤醒的。\n\n天光未明，东方的天际只洇开一抹极淡的鱼肚白。空气里浮动着草木收敛后的清苦气息"
+    }
+  },
+  "hsyq-20260803105938-dqnbb": {
+    "name": "豆包Seed2.1Turbo",
+    "result": {
+      "status": 200,
+      "ttft": 3.78,
+      "total": 9.27,
+      "chars": 240,
+      "chunks": 211,
+      "usage": {
+        "prompt_tokens": 71,
+        "completion_tokens": 212,
+        "total_tokens": 283
+      },
+      "finish": "stop",
+      "sample": "# 秋晨\n晓风裹着桂香漫过巷口时，天刚泛起鱼肚白。墙根的瓦楞上凝了层薄霜，像撒了细碎的银粉，踩在落满梧桐叶的青石板上，咯"
+    }
+  },
+  "aly-20260827113442-bpccz": {
+    "name": "智谱-GLM-5.2",
+    "result": {
+      "status": 200,
+      "ttft": 1.82,
+      "total": 7.05,
+      "chars": 289,
+      "chunks": 42,
+      "usage": {
+        "prompt_tokens": 30,
+        "completion_tokens": 214,
+        "total_tokens": 244
+      },
+      "finish": "stop",
+      "sample": "秋天的清晨，总是带着几分静谧与诗意。当第一缕晨曦穿透薄雾，大地仿佛被披上了一层金色的轻纱。露珠缀在草尖上，晶莹剔透，像夜"
+    }
+  },
+  "aly-20260522161801-rrfpk": {
+    "name": "智谱-GLM-5.1",
+    "result": {
+      "status": 200,
+      "ttft": 1.79,
+      "total": 5.3,
+      "chars": 270,
+      "chunks": 46,
+      "usage": {
+        "prompt_tokens": 29,
+        "completion_tokens": 211,
+        "total_tokens": 240
+      },
+      "finish": "stop",
+      "sample": "秋天的清晨，总是带着一种静谧而澄澈的诗意。当第一缕微凉的晨风悄然拂过，枝头的秋叶便化作几只轻盈的蝶，在半空中悠然旋舞，最"
+    }
+  },
+  "tx-20260522161615-bjfqj": {
+    "name": "混元-Hy3-Preview",
+    "result": {
+      "status": 200,
+      "ttft": 1.71,
+      "total": 4.89,
+      "chars": 265,
+      "usage": {
+        "prompt_tokens": 34,
+        "completion_tokens": 220,
+        "total_tokens": 254
+      },
+      "finish": "stop",
+      "sample": "秋晨，是一日中最温柔的序曲。天色尚朦，东方的云霞如淡墨轻染，微凉的风掠过窗棂，携来桂子细微的甜香。草木凝着夜的余露，在稀"
+    }
+  },
+  "aly-20260803135229-jgizy": {
+    "name": "通义千问-3.7-Max",
+    "result": {
+      "status": 200,
+      "ttft": 2.02,
+      "total": 6.96,
+      "chars": 280,
+      "chunks": 66,
+      "usage": {
+        "prompt_tokens": 34,
+        "completion_tokens": 200,
+        "total_tokens": 234
+      },
+      "finish": "stop",
+      "sample": "秋日的清晨，薄雾如轻纱般笼罩着沉睡的大地，空气中弥漫着清冽而湿润的气息。天边微露鱼肚白，几缕晨曦穿透云层，温柔地洒在沾满"
+    }
+  },
+  "hsyq-20260522142305-mgzmh": {
+    "name": "DeepSeek-V4FlA",
+    "result": {
+      "status": 200,
+      "ttft": 3.26,
+      "total": 6.38,
+      "chars": 316,
+      "chunks": 208,
+      "usage": {
+        "prompt_tokens": 26,
+        "completion_tokens": 209,
+        "total_tokens": 235
+      },
+      "finish": "stop",
+      "sample": "秋天的清晨，是一首未醒的诗，一团薄雾的梦。\n\n推开窗，空气是凉的，带着草木和泥土的呼吸。露珠在草尖上闪烁，像晨光洒落的碎"
+    }
+  },
+  "aly-20260611104321-cxtjy": {
+    "name": "通义千问-3.7-Plus",
+    "result": {
+      "status": 200,
+      "ttft": 2.32,
+      "total": 6.04,
+      "chars": 311,
+      "chunks": 90,
+      "usage": {
+        "prompt_tokens": 34,
+        "completion_tokens": 199,
+        "total_tokens": 233
+      },
+      "finish": "stop",
+      "sample": "秋日的清晨，总是带着一种清冷而静谧的诗意。当第一缕微光穿透薄雾，世界仿佛还沉浸在昨夜的梦境中，未肯完全苏醒。空气中弥漫着"
+    }
+  },
+  "hsyq-20260318143756-drvhm": {
+    "name": "豆包-Seed2.0Lite",
+    "result": {
+      "status": 200,
+      "ttft": 2.71,
+      "total": 7.66,
+      "chars": 248,
+      "chunks": 204,
+      "usage": {
+        "prompt_tokens": 55,
+        "completion_tokens": 204,
+        "total_tokens": 259
+      },
+      "finish": "stop",
+      "sample": "秋天的清晨总裹着一层薄如蝉翼的清雾，把巷口的老银杏晕成了幅浸了水的淡彩画。风不再像夏日那样带着烫人的锐气，反倒裹着桂子甜"
+    }
+  },
+  "hsyq-20260408171910-zwugp": {
+    "name": "豆包-Seed2.0Mini",
+    "result": {
+      "status": 200,
+      "ttft": 1.47,
+      "total": 4.15,
+      "chars": 292,
+      "chunks": 233,
+      "usage": {
+        "prompt_tokens": 55,
+        "completion_tokens": 234,
+        "total_tokens": 289
+      },
+      "finish": "stop",
+      "sample": "# 秋晨\n推开窗，风裹着淡淡的桂香撞进怀里，是秋天的清晨送来的第一份问候。天是洗过的蓝，像浸了水的蓝纱，轻薄得能看见远处"
+    }
+  },
+  "aly-20260312135112-ztgqw": {
+    "name": "智谱-GLM-5",
+    "result": {
+      "status": 200,
+      "ttft": 1.83,
+      "total": 7.71,
+      "chars": 327,
+      "chunks": 47,
+      "usage": {
+        "prompt_tokens": 29,
+        "completion_tokens": 242,
+        "total_tokens": 271
+      },
+      "finish": "stop",
+      "sample": "秋天的清晨，总是带着一种清冽而静谧的美。天色刚蒙蒙亮，薄雾如轻纱般笼罩着大地，空气中弥漫着泥土与草木混合的清香，那是季节"
+    }
+  }
+}

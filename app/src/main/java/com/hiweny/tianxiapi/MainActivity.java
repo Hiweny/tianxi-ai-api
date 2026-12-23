@@ -258,13 +258,13 @@ public class MainActivity extends Activity {
             public boolean onTouch(View v, android.view.MotionEvent event) {
                 if (event.getAction() == android.view.MotionEvent.ACTION_DOWN) {
                     touchingLog = true;
-                    View parent = (View) v.getParent();
+                    android.view.ViewParent parent = v.getParent();
                     if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
                 } else if (event.getAction() == android.view.MotionEvent.ACTION_UP
                         || event.getAction() == android.view.MotionEvent.ACTION_CANCEL) {
                     touchingLog = false;
                     stickBottom = atLogBottom();
-                    View parent = (View) v.getParent();
+                    android.view.ViewParent parent = v.getParent();
                     if (parent != null) parent.requestDisallowInterceptTouchEvent(false);
                 }
                 return false;

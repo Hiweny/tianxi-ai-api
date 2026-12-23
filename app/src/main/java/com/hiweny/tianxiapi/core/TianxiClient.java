@@ -429,8 +429,12 @@ public final class TianxiClient {
                     if (data.isEmpty()) continue;
                     String text = Json.str(data, "result");
                     String reasoning = Json.str(data, "reasoningContent");
+                    String eventLlm = Json.str(data, "llm");
                     if (text == null) text = "";
                     if (reasoning == null) reasoning = "";
+                    if ((eventLlm == null || eventLlm.isEmpty()) && text.contains("文本长度超限")) {
+                        throw new ApiException(400, "上下文长度超限（上游提示：文本长度超限）");
+                    }
                     if (!text.isEmpty()) r.text += text;
                     if (!reasoning.isEmpty()) r.reasoning += reasoning;
                     if (!text.isEmpty() || !reasoning.isEmpty()) {

@@ -1,0 +1,123 @@
+[
+  {
+    "modelId": "aly-20260806105240-nmzkl",
+    "name": "通义千问-3.8-Max",
+    "tool_call_ok": true,
+    "tool_call_name": "get_weather",
+    "tool_call_arguments": "{\"city\":\"北京\"}",
+    "tool_followup": "北京今天天气晴朗，气温为18℃，非常适合外出活动！",
+    "no_tool_ok": true,
+    "multi_turn_ok": true,
+    "multi_turn_reply": "紫色星星"
+  },
+  {
+    "modelId": "hsyq-20260803105938-dqnbb",
+    "name": "豆包Seed2.1Turbo",
+    "tool_call_ok": true,
+    "tool_call_name": "get_weather",
+    "tool_call_arguments": "{\"city\":\"北京\"}",
+    "tool_followup": "北京今天天气晴朗，气温18度，整体天气很不错哦~",
+    "no_tool_ok": true,
+    "multi_turn_ok": true,
+    "multi_turn_reply": "紫色星星"
+  },
+  {
+    "modelId": "aly-20260827113442-bpccz",
+    "name": "智谱-GLM-5.2",
+    "tool_call_ok": true,
+    "tool_call_name": "get_weather",
+    "tool_call_arguments": "{\"city\":\"北京\"}",
+    "tool_followup": "北京今天天气晴朗，气温约 18°C，适合户外活动。",
+    "no_tool_ok": true,
+    "multi_turn_ok": true,
+    "multi_turn_reply": "紫色星星"
+  },
+  {
+    "modelId": "aly-20260522161801-rrfpk",
+    "name": "智谱-GLM-5.1",
+    "tool_call_ok": true,
+    "tool_call_name": "get_weather",
+    "tool_call_arguments": "{\"city\":\"北京\"}",
+    "tool_followup": "北京今天的天气是晴，气温为18℃。整体来看天气不错，适合外出活动！",
+    "no_tool_ok": true,
+    "multi_turn_ok": true,
+    "multi_turn_reply": "紫色星星"
+  },
+  {
+    "modelId": "tx-20260522161615-bjfqj",
+    "name": "混元-Hy3-Preview",
+    "tool_call_ok": true,
+    "tool_call_name": "get_weather",
+    "tool_call_arguments": "{\"city\":\"北京\"}",
+    "tool_followup": "北京今天天气晴，气温18℃，适合外出活动。",
+    "no_tool_ok": true,
+    "multi_turn_ok": true,
+    "multi_turn_reply": "紫色星星。"
+  },
+  {
+    "modelId": "aly-20260803135229-jgizy",
+    "name": "通义千问-3.7-Max",
+    "tool_call_ok": true,
+    "tool_call_name": "get_weather",
+    "tool_call_arguments": "{\"city\":\"北京\"}",
+    "tool_followup": "北京今天天气晴朗，气温为18℃。",
+    "no_tool_ok": true,
+    "multi_turn_ok": true,
+    "multi_turn_reply": "紫色星星"
+  },
+  {
+    "modelId": "hsyq-20260522142305-mgzmh",
+    "name": "DeepSeek-V4FlA",
+    "tool_call_ok": true,
+    "tool_call_name": "get_weather",
+    "tool_call_arguments": "{\"city\":\"北京\"}",
+    "tool_followup": "北京今天天气晴朗，气温18摄氏度。",
+    "no_tool_ok": true,
+    "multi_turn_ok": true,
+    "multi_turn_reply": "紫色星星。"
+  },
+  {
+    "modelId": "aly-20260611104321-cxtjy",
+    "name": "通义千问-3.7-Plus",
+    "tool_call_ok": true,
+    "tool_call_name": "get_weather",
+    "tool_call_arguments": "{\"city\":\"北京\"}",
+    "tool_followup": "北京今天天气晴朗，气温为18摄氏度。",
+    "no_tool_ok": true,
+    "multi_turn_ok": true,
+    "multi_turn_reply": "紫色星星"
+  },
+  {
+    "modelId": "hsyq-20260318143756-drvhm",
+    "name": "豆包-Seed2.0Lite",
+    "tool_call_ok": true,
+    "tool_call_name": "get_weather",
+    "tool_call_arguments": "{\"city\":\"北京\"}",
+    "tool_followup": "北京今天的天气是晴，气温为18摄氏度，天气状况较好，适合出行~",
+    "no_tool_ok": true,
+    "multi_turn_ok": true,
+    "multi_turn_reply": "紫色星星"
+  },
+  {
+    "modelId": "hsyq-20260408171910-zwugp",
+    "name": "豆包-Seed2.0Mini",
+    "tool_call_ok": true,
+    "tool_call_name": "get_weather",
+    "tool_call_arguments": "{\"city\":\"北京\"}",
+    "tool_followup": "北京今天天气晴朗，气温为18摄氏度，整体比较舒适，适合外出活动。",
+    "no_tool_ok": true,
+    "multi_turn_ok": true,
+    "multi_turn_reply": "紫色星星"
+  },
+  {
+    "modelId": "aly-20260312135112-ztgqw",
+    "name": "智谱-GLM-5",
+    "tool_call_ok": true,
+    "tool_call_name": "get_weather",
+    "tool_call_arguments": "{\"city\":\"北京\"}",
+    "tool_followup": "北京今天的天气是晴，气温18度。天气不错，适合出行。",
+    "no_tool_ok": true,
+    "multi_turn_ok": true,
+    "multi_turn_reply": "紫色星星。"
+  }
+]

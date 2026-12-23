@@ -41,6 +41,10 @@ public class ApiService extends Service {
     public static volatile List<TianxiClient.ModelInfo> MODELS = TianxiClient.builtinModels();
     public static volatile ApiRouter ROUTER;
 
+    public static boolean isRunning() {
+        return RUNNING;
+    }
+
     private HttpServer server;
     private TianxiClient client;
     private PowerManager.WakeLock wakeLock;

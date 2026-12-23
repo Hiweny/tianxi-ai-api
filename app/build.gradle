@@ -1,0 +1,51 @@
+plugins {
+    id 'com.android.application'
+}
+
+def buildNo = (System.getenv("GITHUB_RUN_NUMBER") ?: "1")
+if (!buildNo.isInteger()) { buildNo = "1" }
+
+android {
+    namespace 'com.hiweny.tianxiapi'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.hiweny.tianxiapi"
+        minSdk 26
+        targetSdk 34
+        versionCode buildNo.toInteger()
+        versionName "1.0.0"
+    }
+
+    signingConfigs {
+        release {
+            storeFile file("../keystore/tianxiapi.jks")
+            storePassword "tianxiapi123"
+            keyAlias "tianxiapi"
+            keyPassword "tianxiapi123"
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+}

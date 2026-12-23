@@ -10,6 +10,7 @@
 - **中文模型名称**：`/v1/models` 的 `id` 直接使用模型广场的中文名称（如 `通义千问-3.8-Max`），同时兼容旧的 `aly-...` 内部 ID 作为别名；
 - **丰富模型元数据**：`/v1/models` 返回上下文长度、最大输出、`supports_vision` / `supports_tools` / `supports_reasoning`、`capabilities`、`parameters`、实测 `performance`、以及 `usage` 可用性信息；
 - **工具调用**：支持 OpenAI `tools` / `tool_calls` / `tool_choice`（文本协议注入 + 宽容解析，11 个模型实测全部可用）；
+- **消息结构规范化**：上游要求 `user`/`assistant` 严格交替；连续的 `user` 会合并、开头的 `assistant` 会丢弃、以 `assistant` 结尾会自动补一条 `user`，避免上游返回“请稍后重试”被当成正文；
 - **模型广场**：自动拉取模型列表，共 6 个分类、11 个去重模型，也可在 App 内切换默认模型；
 - **局域网共享**：监听 `0.0.0.0`，同一 Wi-Fi 下的电脑/其他手机可直接调用；可设置 API Key；
 - **后台保活**：前台服务 + 常驻通知（`FOREGROUND_SERVICE_IMMEDIATE`、不可忽略、通知权限引导）+ WakeLock/WiFiLock + 15 分钟看门狗 + 开机自启 + 电池优化白名单；

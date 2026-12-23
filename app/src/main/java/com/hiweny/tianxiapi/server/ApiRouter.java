@@ -532,7 +532,7 @@ public class ApiRouter implements HttpServer.Handler {
         long created = System.currentTimeMillis() / 1000;
         long t0 = System.currentTimeMillis();
         log("[chat] model=" + model.id + " (" + model.upstreamId + ") stream=" + stream + " tools=" + toolsOn
-                + " msgs=" + messages.size() + " max=" + maxTokens);
+                + " msgs=" + messages.size() + " roles=" + rolesOf(messages) + " max=" + maxTokens);
 
         try {
             if (stream) {
@@ -544,6 +544,19 @@ public class ApiRouter implements HttpServer.Handler {
             log("[chat] 失败 model=" + model.id + " status=" + e.status + " err=" + e.getMessage());
             if (!res.headersSent()) sendUpstreamError(res, e);
         }
+    }
+
+    private static String rolesOf(List<Object> messages) {
+        StringBuilder sb = new StringBuilder();
+        for (Object o : messages) {
+            if (!(o instanceof Map)) continue;
+            @SuppressWarnings("unchecked") Map<String, Object> m = (Map<String, Object>) o;
+            String r = Json.str(m, "role");
+            if (r == null) r = "?";
+            if (sb.length() > 0) sb.append(',');
+            sb.append(r);
+        }
+        return sb.toString();
     }
 
     private void nonStreamChat(HttpServer.Response res, TianxiClient.ModelInfo model, List<Object> upstream,

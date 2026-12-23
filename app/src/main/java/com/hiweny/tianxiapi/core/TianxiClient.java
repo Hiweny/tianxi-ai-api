@@ -513,6 +513,12 @@ public final class TianxiClient {
                     if ((eventLlm == null || eventLlm.isEmpty()) && text.contains("文本长度超限")) {
                         throw new ApiException(400, "上下文长度超限（上游提示：文本长度超限）");
                     }
+                    // 上游拒绝消息结构（如角色未交替）时会返回单条占位事件：id=null、sentenceId=0、llm=null
+                    String eventId = Json.str(data, "id");
+                    if ((eventLlm == null || eventLlm.isEmpty()) && (eventId == null || eventId.isEmpty())) {
+                        log("[chat] 上游拒绝请求 model=" + upstreamModelId + " event=" + payload);
+                        throw new ApiException(502, "上游拒绝请求：" + (text.isEmpty() ? "请稍后重试" : text));
+                    }
                     if (!text.isEmpty()) r.text += text;
                     if (!reasoning.isEmpty()) r.reasoning += reasoning;
                     if (!text.isEmpty() || !reasoning.isEmpty()) {

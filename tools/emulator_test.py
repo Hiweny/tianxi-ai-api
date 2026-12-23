@@ -170,6 +170,32 @@ def main():
     r = requests.post(BASE + "/v1/embeddings", headers=H, json={}, timeout=30)
     check("unsupported embeddings 501", r.status_code == 501 and (r.json().get("error") or {}).get("code") == "unsupported_endpoint", r.text[:200])
 
+    # 10. 多轮消息结构兼容（尾部 assistant / 连续 user / 无 system 交替）
+    cases = [
+        ("trailing assistant", [
+            {"role": "system", "content": "你是AI助手"},
+            {"role": "user", "content": "你好"},
+            {"role": "assistant", "content": "你好！"},
+        ]),
+        ("consecutive user", [
+            {"role": "user", "content": "你好"},
+            {"role": "user", "content": "在吗"},
+            {"role": "assistant", "content": "在的"},
+            {"role": "user", "content": "只回复：OK"},
+        ]),
+    ]
+    for name, msgs in cases:
+        r = requests.post(BASE + "/v1/chat/completions", headers=H, json={
+            "model": "DeepSeek-V4FlA", "messages": msgs, "max_tokens": 64,
+        }, timeout=120)
+        c = ""
+        try:
+            c = r.json()["choices"][0]["message"].get("content") or ""
+        except Exception:
+            pass
+        check("history " + name, r.status_code == 200 and len(c.strip()) > 0 and "请稍后重试" not in c,
+              (r.status_code, c[:80], r.text[:120] if r.status_code != 200 else ""))
+
     if failures:
         print("FAILED:", failures)
         sys.exit(1)

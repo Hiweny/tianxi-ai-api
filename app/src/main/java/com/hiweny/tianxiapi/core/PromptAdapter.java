@@ -150,6 +150,10 @@ public final class PromptAdapter {
         }
         flushToolResults(out, pendingToolResults);
 
+        // 上游要求严格的 user/assistant 交替且必须以 user 开头和结尾：
+        // 连续同角色会返回“请稍后重试”，以 assistant 结尾会被拒绝。
+        normalize(out);
+
         if (out.isEmpty()) {
             String text = system.length() > 0 ? "[系统指令]\n" + system + "[系统指令结束]\n\n请开始回答。" : "请开始回答。";
             out.add(userMessage(text));
@@ -167,6 +171,67 @@ public final class PromptAdapter {
             }
         }
         return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void normalize(List<Object> out) {
+        List<Map<String, Object>> norm = new ArrayList<>();
+        for (Object o : out) {
+            if (!(o instanceof Map)) continue;
+            Map<String, Object> m = (Map<String, Object>) o;
+            String role = String.valueOf(m.get("role"));
+            if (norm.isEmpty()) {
+                if ("assistant".equals(role)) continue; // 丢弃开头的 assistant
+                norm.add(m);
+                continue;
+            }
+            Map<String, Object> last = norm.get(norm.size() - 1);
+            String lastRole = String.valueOf(last.get("role"));
+            if (role.equals(lastRole)) {
+                if ("user".equals(role)) {
+                    String a = userInput(last);
+                    String b = userInput(m);
+                    if (a.isEmpty()) setUserInput(last, b);
+                    else if (!b.isEmpty()) setUserInput(last, a + "\n\n" + b);
+                } else {
+                    String a = s(Json.str(last, "content"));
+                    String b = s(Json.str(m, "content"));
+                    last.put("content", a.isEmpty() ? b : (b.isEmpty() ? a : a + "\n\n" + b));
+                }
+            } else {
+                norm.add(m);
+            }
+        }
+        if (norm.isEmpty()) {
+            out.clear();
+            return;
+        }
+        if ("assistant".equals(String.valueOf(norm.get(norm.size() - 1).get("role")))) {
+            // 客户端传了 assistant 预填/结尾，补一条 user 让上游接受
+            norm.add((Map<String, Object>) userMessage("请继续。"));
+        }
+        out.clear();
+        out.addAll(norm);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String userInput(Map<String, Object> m) {
+        Object c = m.get("content");
+        if (c instanceof Map) {
+            Object v = ((Map<String, Object>) c).get("input");
+            return v == null ? "" : String.valueOf(v);
+        }
+        return s(Json.str(m, "content"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void setUserInput(Map<String, Object> m, String text) {
+        Object c = m.get("content");
+        if (c instanceof Map) {
+            ((Map<String, Object>) c).put("input", text == null ? "" : text);
+        } else {
+            m.put("content", text == null ? "" : text);
+        }
     }
 
     private static String s(String v) {

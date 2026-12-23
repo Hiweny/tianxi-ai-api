@@ -1,72 +1,175 @@
-# OpenAI 兼容接口说明
+# OpenAI 兼容接口说明（v1.1.0）
 
-APK 启动后会在手机本地启动一个 HTTP 服务，默认监听 `0.0.0.0:8787`，同一局域网内的设备均可访问。
+APK 启动后会在手机本地启动 HTTP 服务，默认监听 `0.0.0.0:8787`。
 
 - 本机 Base URL：`http://127.0.0.1:8787/v1`
-- 局域网 Base URL：`http://<手机局域网IP>:8787/v1`（APK 首页直接显示）
+- 局域网 Base URL：`http://<手机局域网IP>:8787/v1`（APK 首页显示）
 - 默认 API Key：`sk-tianxi`（可在 APK 内修改；留空表示不鉴权）
 
-## 1. 支持的接口
+## 1. 接口总览
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/v1/models` | 模型列表（OpenAI `list` 格式） |
+| GET | `/v1/models` | 模型列表（含上下文、能力、参数、性能实测） |
 | GET | `/v1/models/{id}` | 单个模型 |
-| POST | `/v1/chat/completions` | 对话补全，支持 `stream`、`tools`、多轮 messages |
+| POST | `/v1/chat/completions` | Chat Completions，支持流式、多轮、tools、`response_format` |
+| POST | `/v1/completions` | 旧版文本补全（映射到模型对话） |
+| POST | `/v1/responses` | 新版 Responses API，支持非流式 / 流式 / function tools |
+| GET | `/v1/usage` | 服务运行以来的 Token 使用统计（本服务扩展） |
+| GET | `/dashboard/billing/usage` | OpenAI 旧版用量接口兼容 |
+| GET | `/dashboard/billing/subscription` | OpenAI 旧版订阅信息兼容 |
 | GET | `/healthz` | 健康检查 |
-| GET | `/` | 简易状态页（浏览器打开） |
+| GET | `/` | 简易状态页 |
 
-所有接口均返回 CORS 头，支持 `OPTIONS` 预检。
+未实现的接口（`/v1/embeddings`、`/v1/images/*`、`/v1/audio/*`、`/v1/files`、`/v1/moderations`、`/v1/batches`、`/v1/fine_tuning/*` 等）不会返回 404，而是返回标准 OpenAI 错误格式的 `HTTP 501`：
+
+```json
+{"error":{"message":"天禧模型广场未提供该接口: /v1/embeddings","type":"invalid_request_error","param":null,"code":"unsupported_endpoint"}}
+```
 
 ## 2. 鉴权
 
-如果 APK 中设置了 API Key（默认 `sk-tianxi`），`/v1/*` 需要以下任意一种方式：
+`/v1/*` 与 `/dashboard/*` 需要以下任意一种方式（API Key 留空则全部放行）：
 
 ```http
 Authorization: Bearer sk-tianxi
 ```
 
-或：
+或 `x-api-key: sk-tianxi`。错误时返回 `401 invalid_api_key`。
 
-```http
-x-api-key: sk-tianxi
-```
+## 3. 模型列表：中文名称 + 完整元数据
 
-未通过鉴权返回：
-
-```json
-{"error":{"message":"无效的 API Key，请在请求头携带 Authorization: Bearer <key>","type":"invalid_request_error","code":"invalid_api_key"}}
-```
-
-## 3. 模型列表
+**对外模型 id 直接使用模型广场的中文名称**（如 `通义千问-3.8-Max`），不再使用 `aly-2026...` 这种内部 ID。内部 ID 仍作为别名兼容（旧配置不需要改）。
 
 ```bash
 curl http://127.0.0.1:8787/v1/models \
   -H "Authorization: Bearer sk-tianxi"
 ```
 
-返回示例：
+单个模型对象示例：
 
 ```json
 {
-  "object": "list",
-  "data": [
-    {
-      "id": "aly-20260806105240-nmzkl",
-      "object": "model",
-      "created": 1798036036,
-      "owned_by": "lenovo",
-      "name": "千问3.8-max",
-      "short_name": "通义千问-3.8-Max",
-      "description": "旗舰级大模型，胜任编程办公与复杂推理任务"
-    }
-  ]
+  "id": "通义千问-3.8-Max",
+  "object": "model",
+  "created": 1798036036,
+  "owned_by": "lenovo",
+
+  "name": "通义千问-3.8-Max",
+  "display_name": "通义千问-3.8-Max",
+  "short_name": "通义千问-3.8-Max",
+  "model_name": "千问3.8-max",
+  "upstream_model_id": "aly-20260806105240-nmzkl",
+  "model_code": "aly-20260806105240-nmzkl",
+  "description": "旗舰级大模型，胜任编程办公与复杂推理任务",
+  "vendor": "阿里云",
+  "family": "通义千问",
+
+  "context_length": 256000,
+  "context_window": 256000,
+  "max_context_tokens": 256000,
+  "max_input_tokens": 256000,
+  "max_output_tokens": 16384,
+  "max_tokens": 16384,
+
+  "supports_tools": true,
+  "supports_function_calling": true,
+  "supports_vision": false,
+  "supports_streaming": true,
+  "supports_reasoning": false,
+  "supports_parallel_tool_calls": true,
+  "supports_system_prompt": true,
+  "supports_json_mode": true,
+  "supports_response_format": true,
+
+  "capabilities": {
+    "vision": false,
+    "attachment": false,
+    "tools": true,
+    "tool_call": true,
+    "function_calling": true,
+    "streaming": true,
+    "reasoning": false,
+    "parallel_tool_calls": true,
+    "system_prompt": true,
+    "json_mode": true,
+    "json_mode_type": "prompted",
+    "input_modalities": ["text"],
+    "output_modalities": ["text"]
+  },
+  "modalities": {"input": ["text"], "output": ["text"]},
+  "input_modalities": ["text"],
+  "output_modalities": ["text"],
+
+  "parameters": {
+    "max_tokens": true,
+    "max_output_tokens": true,
+    "stream": true,
+    "tools": true,
+    "parallel_tool_calls": true,
+    "system_prompt": true,
+    "response_format": true,
+    "temperature": false,
+    "top_p": false,
+    "presence_penalty": false,
+    "frequency_penalty": false,
+    "stop": false,
+    "logprobs": false,
+    "seed": false,
+    "vision": false
+  },
+
+  "performance": {"ttft_ms": 2410, "throughput_tps": 38.9, "measured_at": "2026-12-23"},
+  "usage": {
+    "free": true,
+    "guest": true,
+    "requires_login": false,
+    "rate_limit_concurrency_tested": 20,
+    "rate_limit_observed": false
+  },
+  "tags": ["text", "tools", "streaming"]
 }
 ```
 
-`model` 参数可以使用 `id`，也可以使用 `name`、`short_name`（本服务会解析成对应 `id`）；留空或使用 `auto/default/tianxi` 时使用 APK 中配置的默认模型。
+字段说明：
 
-## 4. 对话补全
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 对外模型名（中文），调用时可直接填入 `model` |
+| `upstream_model_id` | 天禧模型广场内部 ID（`aly-...` 等），仅作兼容别名 |
+| `context_length` / `context_window` / `max_context_tokens` | 实测可用的安全上下文 token 数 |
+| `max_output_tokens` | 本服务允许的最大输出 token（16384） |
+| `supports_vision` | 均为 `false`：当前模型广场 11 个模型均不支持图片输入 |
+| `supports_tools` / `supports_function_calling` | 均为 `true`：通过文本协议模拟工具调用，11 个模型实测可用 |
+| `supports_reasoning` | 按模型标注（DeepSeek-V4FlA、混元-Hy3 为 `true`） |
+| `parameters` | 采样参数是否生效；`false` 表示接收但被忽略 |
+| `performance` | 2026-12-23 同一提示词实测的首字延迟与吞吐 |
+| `usage` | 免费/游客可用、并发实测情况（不是 token 用量） |
+
+**模型名别名**：`model` 字段支持以下任意写法并统一解析为同一个模型：
+
+- 中文名：`通义千问-3.8-Max`（推荐，也是 `/v1/models` 返回的 `id`）
+- 原始 `modelId`：`aly-20260806105240-nmzkl`
+- 原始 `modelName`：`千问3.8-max`
+- 中文名大小写不敏感
+
+当前 11 个模型：
+
+| 调用名（id） | 上游 modelId | 上下文 | 工具调用 | 识图 |
+| --- | --- | ---: | :---: | :---: |
+| 通义千问-3.8-Max | aly-20260806105240-nmzkl | 256K | ✅ | ❌ |
+| 豆包Seed2.1Turbo | hsyq-20260803105938-dqnbb | 145K | ✅ | ❌ |
+| 智谱-GLM-5.2 | aly-20260827113442-bpccz | 96K | ✅ | ❌ |
+| 智谱-GLM-5.1 | aly-20260522161801-rrfpk | 90K | ✅ | ❌ |
+| 混元-Hy3-Preview | tx-20260522161615-bjfqj | 17K | ✅ | ❌ |
+| 通义千问-3.7-Max | aly-20260803135229-jgizy | 256K | ✅ | ❌ |
+| DeepSeek-V4FlA | hsyq-20260522142305-mgzmh | 280K | ✅ | ❌ |
+| 通义千问-3.7-Plus | aly-20260611104321-cxtjy | 256K | ✅ | ❌ |
+| 豆包-Seed2.0Lite | hsyq-20260318143756-drvhm | 90K | ✅ | ❌ |
+| 豆包-Seed2.0Mini | hsyq-20260408171910-zwugp | 27K | ✅ | ❌ |
+| 智谱-GLM-5 | aly-20260312135112-ztgqw | 145K | ✅ | ❌ |
+
+## 4. Chat Completions
 
 ### 4.1 非流式
 
@@ -75,7 +178,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-tianxi" \
   -d '{
-    "model": "aly-20260806105240-nmzkl",
+    "model": "通义千问-3.8-Max",
     "messages": [
       {"role": "system", "content": "你是一个简洁的助手。"},
       {"role": "user", "content": "用一句话介绍你自己"}
@@ -83,24 +186,14 @@ curl http://127.0.0.1:8787/v1/chat/completions \
   }'
 ```
 
-响应：
+响应为标准 `chat.completion`，其中 `model` 为中文模型名，`usage` 包含 `prompt_tokens / completion_tokens / total_tokens`。
 
-```json
-{
-  "id": "chatcmpl-...",
-  "object": "chat.completion",
-  "created": 1798036043,
-  "model": "aly-20260806105240-nmzkl",
-  "choices": [
-    {
-      "index": 0,
-      "message": {"role": "assistant", "content": "我是通义千问……"},
-      "finish_reason": "stop"
-    }
-  ],
-  "usage": {"prompt_tokens": 20, "completion_tokens": 28, "total_tokens": 48}
-}
-```
+- 支持 `max_tokens` / `max_completion_tokens`（1–16384，默认 2048）
+- 支持 `stream`、`stream_options.include_usage`
+- 支持 `tools`、`tool_choice`（`auto` / `none` / `required` / 指定函数）
+- 兼容旧版 `functions` / `function_call`
+- 支持 `response_format` 的 `json_object` / `json_schema`（以提示词约束实现）
+- 不支持 `n>1`、`logprobs`、`seed`、`temperature` 等（接收但忽略）
 
 ### 4.2 流式
 
@@ -109,35 +202,19 @@ curl -N http://127.0.0.1:8787/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-tianxi" \
   -d '{
-    "model": "hsyq-20260408171910-zwugp",
+    "model": "豆包-Seed2.0Mini",
     "stream": true,
     "messages": [{"role": "user", "content": "数到三"}]
   }'
 ```
 
-返回标准 OpenAI SSE：
-
-```text
-data: {"id":"chatcmpl-...","object":"chat.completion.chunk","created":...,"model":"...","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
-
-data: {"id":"chatcmpl-...","object":"chat.completion.chunk","created":...,"model":"...","choices":[{"index":0,"delta":{"content":"一"},"finish_reason":null}]}
-
-data: {"id":"chatcmpl-...","object":"chat.completion.chunk","created":...,"model":"...","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
-
-data: [DONE]
-```
-
-若请求带 `"stream_options":{"include_usage":true}`，会在结束块后额外发送一个 `choices: []` 且带 `usage` 的 chunk（与 OpenAI 行为一致）。
-
-如果上游返回了思考内容，流式 delta 中会出现 `reasoning_content`，非流式 `message.reasoning_content` 中也会包含；不使用该字段的客户端会自动忽略。
+返回标准 OpenAI SSE 分片，末尾 `data: [DONE]`。带 `"stream_options":{"include_usage":true}` 时会额外发送带 `usage` 的结束 chunk。若上游返回思考内容，会出现 `delta.reasoning_content`。
 
 ### 4.3 多轮对话
 
-直接按 OpenAI 规范回传完整 `messages`：
-
 ```json
 {
-  "model": "aly-20260806105240-nmzkl",
+  "model": "通义千问-3.8-Max",
   "messages": [
     {"role": "user", "content": "我叫小明，请记住我的名字。"},
     {"role": "assistant", "content": "好的，小明。"},
@@ -146,18 +223,16 @@ data: [DONE]
 }
 ```
 
-`system` / `developer` 消息会被合并到首条用户消息前面；`assistant` 历史会按上游要求的字符串格式转换。
+`system` / `developer` 消息会合并到首条 `user` 消息之前（上游不支持 `system` 角色，11 个模型实测等效生效）。
 
-### 4.4 工具调用（tools / tool_calls）
-
-请求：
+### 4.4 工具调用
 
 ```bash
 curl http://127.0.0.1:8787/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-tianxi" \
   -d '{
-    "model": "aly-20260806105240-nmzkl",
+    "model": "通义千问-3.8-Max",
     "messages": [{"role": "user", "content": "北京今天天气怎么样？"}],
     "tools": [{
       "type": "function",
@@ -174,12 +249,10 @@ curl http://127.0.0.1:8787/v1/chat/completions \
   }'
 ```
 
-响应：
+返回：
 
 ```json
 {
-  "id": "chatcmpl-...",
-  "object": "chat.completion",
   "choices": [{
     "index": 0,
     "message": {
@@ -196,61 +269,63 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 }
 ```
 
-拿到工具结果后按 OpenAI 规范回传：
+将工具结果按 OpenAI 规范以 `role: "tool"`、`tool_call_id` 回传即可继续对话。工具协议为提示词注入 + 宽容解析，11 个模型实测：调用工具、回传结果、无需工具时不误调用均通过。
 
-```json
-{
-  "model": "aly-20260806105240-nmzkl",
-  "messages": [
-    {"role": "user", "content": "北京今天天气怎么样？"},
-    {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"北京\"}"}}]},
-    {"role": "tool", "tool_call_id": "call_1", "name": "get_weather", "content": "{\"temperature\":18,\"condition\":\"晴\"}"}
-  ],
-  "tools": [ /* 同上 */ ]
-}
+## 5. Legacy Completions
+
+```bash
+curl http://127.0.0.1:8787/v1/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-tianxi" \
+  -d '{"model":"豆包-Seed2.0Mini","prompt":"用一句话介绍自己","max_tokens":128}'
 ```
 
-服务会返回基于工具结果的最终自然语言回答。
+返回 `object: "text_completion"`；支持 `stream` 与 `stream_options.include_usage`。
 
-说明：
-
-- `tool_choice` 支持 `"auto"`（默认）、`"none"`、`"required"`、以及指定函数 `{"type":"function","function":{"name":"get_weather"}}`；
-- 工具调用是通过文本协议注入实现的，不是上游原生 function calling；对 11 个模型的实测全部通过（见 `docs/api-research.md`）；
-- 流式 `tools` 请求会等完整回复解析后，再以标准 `delta.tool_calls` 形式输出；
-- 当 `tools` 为空或 `tool_choice="none"` 时，按普通文本对话处理。
-
-## 5. 使用 OpenAI 官方 SDK
+## 6. Responses API
 
 ```python
 from openai import OpenAI
 
-client = OpenAI(
-    base_url="http://127.0.0.1:8787/v1",
-    api_key="sk-tianxi",
-)
+client = OpenAI(base_url="http://127.0.0.1:8787/v1", api_key="sk-tianxi")
 
-resp = client.chat.completions.create(
-    model="aly-20260806105240-nmzkl",
-    messages=[{"role": "user", "content": "你好，介绍一下你自己"}],
-)
-print(resp.choices[0].message.content)
+# 非流式
+r = client.responses.create(model="通义千问-3.8-Max", input="用一句话介绍你自己")
+print(r.output_text)
 
 # 流式
-stream = client.chat.completions.create(
-    model="hsyq-20260408171910-zwugp",
-    messages=[{"role": "user", "content": "数到三"}],
-    stream=True,
-)
-for chunk in stream:
-    if chunk.choices and chunk.choices[0].delta.content:
-        print(chunk.choices[0].delta.content, end="", flush=True)
+stream = client.responses.create(model="豆包-Seed2.0Mini", input="数到三", stream=True)
+for ev in stream:
+    if ev.type == "response.output_text.delta":
+        print(ev.delta, end="", flush=True)
 ```
 
-Node.js 等其他 OpenAI SDK、Cherry Studio、ChatBox、NextChat、LobeChat 等支持自定义 OpenAI Base URL 的客户端均可直接使用。
+- 支持 `input` 为字符串或消息数组；支持 `instructions`、`max_output_tokens`、`stream`；
+- 支持 function tools（`{"type":"function","name":"...","description":"...","parameters":{...}}`）、`function_call_output` 回传；
+- 输出 `output` 中包含 `message` / `function_call` 项，`usage` 使用 `input_tokens / output_tokens / total_tokens`；
+- 流式事件按官方序列：`response.created` → `response.output_item.added` → `response.output_text.delta` → `response.output_text.done` → `response.output_item.done` → `response.completed`；
+- 不支持服务端状态（`previous_response_id` 会被忽略，完全无状态）。
 
-## 6. 错误格式
+## 7. 使用统计
 
-错误统一为：
+`GET /v1/usage` 返回服务启动以来的请求次数与 token 统计（按模型分组）：
+
+```json
+{
+  "object": "usage",
+  "since": 1798038972691,
+  "total": {"requests": 5, "prompt_tokens": 160, "completion_tokens": 120, "total_tokens": 280},
+  "by_model": {
+    "豆包-Seed2.0Mini": {"requests": 3, "prompt_tokens": 100, "completion_tokens": 80, "total_tokens": 180}
+  }
+}
+```
+
+同时提供旧版兼容入口：
+- `GET /dashboard/billing/usage` → `{object:"list", daily_costs:[], total_usage:<tokens>, unit:"tokens"}`
+- `GET /dashboard/billing/subscription` → 虚拟的无限额度订阅信息
+
+## 8. 错误格式
 
 ```json
 {"error":{"message":"...","type":"...","param":null,"code":"..."}}
@@ -258,32 +333,44 @@ Node.js 等其他 OpenAI SDK、Cherry Studio、ChatBox、NextChat、LobeChat 等
 
 | HTTP | 场景 | code |
 | --- | --- | --- |
-| 400 | JSON 非法、缺少 messages | `invalid_json` / `missing_messages` |
+| 400 | JSON 非法、缺少 messages/input/prompt | `invalid_json` / `missing_messages` |
 | 400 | 上下文长度超限 | `context_length_exceeded` |
 | 401 | API Key 错误或上游 Token 失效 | `invalid_api_key` |
 | 404 | 模型不存在 / 路径不存在 | `model_not_found` / `not_found` |
 | 429 | 上游限流 | `rate_limit_exceeded` |
-| 502 | 上游异常 | `upstream_error` |
+| 501 | 该能力上游不支持 | `unsupported_endpoint` |
+| 502 | 上游异常 / 超时 | `upstream_error` |
 
-## 7. 行为与限制
+## 9. 行为与限制
 
-- `stream`：支持；上游始终使用 SSE，本服务按需转为 OpenAI SSE 或聚合 JSON；
-- `max_tokens` / `max_completion_tokens`：映射到上游 `maxOutputTokens`，限制 1–16384；默认 2048；
-- `temperature`、`top_p`、`stop`、`presence_penalty`、`frequency_penalty`：接收但不会传给上游（上游接口未暴露）；
-- `n`：只支持 1；其他值不会报错但只返回 1 个 choice；
-- 图片/多模态：纯文本模型，内容数组中的 `text` 会被保留，`image_url` 会被替换为说明文字；
-- 系统指令：`system/developer` 会前置合并到首条 `user` 消息（上游不支持 `system` 角色）；
-- 上下文长度：由具体模型决定，超出会返回 400；客户端应自行控制历史长度；
-- 每个请求都会生成新的上游 `sessionId`，服务端不保存对话状态（无状态，完全依赖客户端回传 history）。
+- 模型 `id` 为中文名称，响应中的 `model` 也是中文名称；旧内部 ID 仍可传入；
+- 所有模型 `supports_vision=false`：多模态输入不会被发送，图片会被替换为文本说明；
+- 采样参数（temperature 等）上游未暴露，接收但不生效；
+- `tools` 为**文本协议模拟**，流式模式下会等待完整结果后一次性输出 `tool_calls`，仍为标准 SSE；
+- 上游 `system` 不支持，由服务端合并到首条用户消息；
+- 图像/语音/向量/文件/微调接口未实现，统一返回 501；
+- 上游返回 `文本长度超限` 时转换为 `400 context_length_exceeded`。
 
-## 8. Python 通用客户端
+## 10. 客户端示例
 
-仓库提供 [`clients/python/tianxi_ai_client.py`](../clients/python/tianxi_ai_client.py)，内嵌协议所需的 RSA 私钥与 AES 参数，可直接不经过 APK 调用模型广场：
+### OpenAI 官方 Python SDK
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://<手机IP>:8787/v1", api_key="sk-tianxi")
+resp = client.chat.completions.create(
+    model="通义千问-3.8-Max",
+    messages=[{"role": "user", "content": "你好"}],
+)
+print(resp.choices[0].message.content)
+```
+
+### 脱离 APK 的 Python 客户端
 
 ```bash
 pip install requests cryptography
 python3 clients/python/tianxi_ai_client.py list
-python3 clients/python/tianxi_ai_client.py chat aly-20260806105240-nmzkl "你好"
+python3 clients/python/tianxi_ai_client.py chat 通义千问-3.8-Max "你好"
 ```
 
-也可以把它作为模块导入（`guest_token`、`get_models`、`chat`），供其他语言/客户端参考协议实现。
+客户端已同步支持中文模型名，旧 `modelId` 仍兼容。

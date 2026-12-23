@@ -282,9 +282,6 @@ public class ApiService extends Service {
                 .addAction(new Notification.Action.Builder(
                         android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
                         "停止服务", stopPi).build());
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            b.setSilent(true);
-        }
         if (Build.VERSION.SDK_INT >= 31) {
             b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         }

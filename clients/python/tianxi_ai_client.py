@@ -8,8 +8,8 @@
 
 用法：
   python3 tianxi_ai_client.py list
-  python3 tianxi_ai_client.py chat <modelId> "你好，介绍一下你自己"
-  python3 tianxi_ai_client.py chat aly-20260806105240-nmzkl "1+1=?"
+  python3 tianxi_ai_client.py chat "通义千问-3.8-Max" "你好，介绍一下你自己"
+  python3 tianxi_ai_client.py chat "豆包-Seed2.0Mini" "1+1=?"
   python3 tianxi_ai_client.py --imei 860000000000001 list
 
 依赖：pip install requests cryptography
@@ -137,6 +137,20 @@ def get_models(token, retries=3):
     raise RuntimeError(f"获取模型广场列表失败: {last_error}")
 
 
+def resolve_model_id(name_or_id, category_list):
+    """支持中文模型名、modelName、modelShortName、原始 modelId。"""
+    q = (name_or_id or "").strip()
+    for model in unique_models(category_list):
+        if q == model.get("modelId") or q == model.get("modelName") or q == model.get("modelShortName"):
+            return model["modelId"]
+    ql = q.lower()
+    for model in unique_models(category_list):
+        for key in ("modelId", "modelName", "modelShortName"):
+            if ql == str(model.get(key, "")).lower():
+                return model["modelId"]
+    return q
+
+
 def unique_models(category_list):
     """按 modelId 去重，保留首次出现的模型信息。"""
     models = {}
@@ -248,11 +262,16 @@ def cmd_list(args):
 def cmd_chat(args):
     token = args.token or get_guest_token(args.imei)
     prompt = " ".join(args.prompt)
-    text, reasoning, meta = chat(args.model_id, prompt, token, imei=args.imei)
+    try:
+        category_list = get_models(token).get("categoryList") or []
+        model_id = resolve_model_id(args.model_id, category_list)
+    except Exception:
+        model_id = args.model_id
+    text, reasoning, meta = chat(model_id, prompt, token, imei=args.imei)
     if not sys.stdout.isatty():
         print(text)
     print("\n---")
-    print(f"请求模型: {args.model_id}")
+    print(f"请求模型: {args.model_id} -> {model_id}")
     print(f"实际模型: {meta.get('llm')} ({meta.get('llmName')})")
     print(f"结束原因: {meta.get('finishReason')}, 用量: {meta.get('usage')}")
     if reasoning:
@@ -271,7 +290,7 @@ def build_parser():
     p_list.set_defaults(func=cmd_list)
 
     p_chat = subparsers.add_parser("chat", help="调用指定模型对话")
-    p_chat.add_argument("model_id", help="模型 modelId，例如 aly-20260806105240-nmzkl")
+    p_chat.add_argument("model_id", help="模型名称或 modelId，例如 通义千问-3.8-Max")
     p_chat.add_argument("prompt", nargs="+", help="提问内容")
     p_chat.set_defaults(func=cmd_chat)
     return parser

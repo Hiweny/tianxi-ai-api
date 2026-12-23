@@ -30,16 +30,25 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.hiweny.tianxiapi.core.Json;
 import com.hiweny.tianxiapi.core.TianxiClient;
 import com.hiweny.tianxiapi.server.HttpServer;
 
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 public class MainActivity extends Activity {
 
     private View dot;
-    private TextView statusText, baseUrl, localUrl, btnToggle, modelCount, modelSummary, logView;
+    private TextView statusText, baseUrl, localUrl, btnToggle, modelCount, modelSummary, logView, notifyHint;
     private EditText port, apiKey;
     private Spinner modelSpinner;
     private CheckBox switchBoot;
@@ -141,6 +150,7 @@ public class MainActivity extends Activity {
         modelSummary = findViewById(R.id.modelSummary);
         logView = findViewById(R.id.logView);
         logScroll = findViewById(R.id.logScroll);
+        notifyHint = findViewById(R.id.notifyHint);
         port = findViewById(R.id.port);
         apiKey = findViewById(R.id.apiKey);
         modelSpinner = findViewById(R.id.modelSpinner);
@@ -212,6 +222,24 @@ public class MainActivity extends Activity {
             }
         });
 
+        findViewById(R.id.btnSelfTest).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                runSelfTest();
+            }
+        });
+
+        notifyHint.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!notificationGranted()) {
+                    ensureNotificationPermission();
+                } else {
+                    openNotificationSettings();
+                }
+            }
+        });
+
         findViewById(R.id.btnModels).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -274,6 +302,7 @@ public class MainActivity extends Activity {
         logView.setText(Log.text());
         Log.subscribe(logListener);
 
+        ensureNotificationPermission();
         refreshState();
         ui.post(stateTick);
     }
@@ -361,12 +390,121 @@ public class MainActivity extends Activity {
         BootReceiver.scheduleWatchdog(this);
     }
 
-    private void ensureNotificationPermission() {
+    private boolean notificationGranted() {
         if (Build.VERSION.SDK_INT >= 33) {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
+            return checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    private void ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && !notificationGranted()) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
+        }
+    }
+
+    private void openNotificationSettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            i.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception ignore) {
             }
         }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        refreshState();
+    }
+
+    private void runSelfTest() {
+        if (!ApiService.isRunning()) {
+            Toast.makeText(this, "请先启动服务", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        saveConfig(false);
+        final int p = parsePort();
+        final String key = apiKey.getText().toString().trim();
+        final String model = selectedModelId;
+        Log.add("[自检] 开始: model=" + model);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL("http://127.0.0.1:" + p + "/v1/chat/completions").openConnection();
+                    conn.setRequestMethod("POST");
+                    conn.setDoOutput(true);
+                    conn.setConnectTimeout(10000);
+                    conn.setReadTimeout(90000);
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    if (!key.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + key);
+                    String body = "{\"model\":" + Json.write(model)
+                            + ",\"max_tokens\":32,\"messages\":[{\"role\":\"user\",\"content\":\"只回复：OK\"}]}";
+                    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                    conn.setFixedLengthStreamingMode(bytes.length);
+                    OutputStream os = conn.getOutputStream();
+                    os.write(bytes);
+                    os.flush();
+                    os.close();
+                    int status = conn.getResponseCode();
+                    InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                    StringBuilder sb = new StringBuilder();
+                    if (in != null) {
+                        BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+                        String line;
+                        while ((line = br.readLine()) != null) sb.append(line);
+                        br.close();
+                    }
+                    final String resp = sb.toString();
+                    if (status == 200) {
+                        String content = "";
+                        try {
+                            Map<String, Object> root = Json.parseObj(resp);
+                            List<Object> choices = Json.arr(root, "choices");
+                            if (!choices.isEmpty() && choices.get(0) instanceof Map) {
+                                @SuppressWarnings("unchecked") Map<String, Object> ch = (Map<String, Object>) choices.get(0);
+                                content = Json.str(Json.obj(ch, "message"), "content");
+                            }
+                        } catch (Exception ignore) {
+                        }
+                        final String outText = content == null || content.isEmpty() ? "OK" : content;
+                        Log.add("[自检] 成功 HTTP 200: " + outText);
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                Toast.makeText(MainActivity.this, "自检成功：" + outText, Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    } else {
+                        Log.add("[自检] 失败 HTTP " + status + ": " + resp);
+                        final String err = resp;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                Toast.makeText(MainActivity.this, "自检失败 HTTP " + status + "：" + err, Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                } catch (final Exception e) {
+                    Log.add("[自检] 异常: " + e);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(MainActivity.this, "自检异常：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                        }
+                    });
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+        }, "self-test").start();
     }
 
     private void openBatterySettings() {
@@ -438,7 +576,7 @@ public class MainActivity extends Activity {
             String label = (m.shortName == null || m.shortName.isEmpty() ? m.name : m.shortName);
             if (m.name != null && !m.name.isEmpty() && !label.equals(m.name)) label += "  ·  " + m.name;
             labels.add(label);
-            if (m.id.equals(pref)) selected = i;
+            if (m.id.equals(pref) || m.upstreamId.equals(pref)) selected = i;
         }
         if (selected < 0) selected = 0;
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, labels) {
@@ -529,5 +667,16 @@ public class MainActivity extends Activity {
         baseUrl.setText(currentBaseUrl());
         localUrl.setText("本机: http://127.0.0.1:" + parsePort() + "/v1");
         modelCount.setText(models.size() + " 个模型");
+        boolean granted = notificationGranted();
+        if (!granted) {
+            notifyHint.setText("常驻通知：通知权限未授予，点此授权 ›");
+            notifyHint.setTextColor(getColor(R.color.red));
+        } else if (running) {
+            notifyHint.setText("常驻通知：已开启（下拉通知栏可见）· 点此管理 ›");
+            notifyHint.setTextColor(getColor(R.color.green));
+        } else {
+            notifyHint.setText("常驻通知：权限已就绪，启动服务后常驻显示");
+            notifyHint.setTextColor(getColor(R.color.muted));
+        }
     }
 }

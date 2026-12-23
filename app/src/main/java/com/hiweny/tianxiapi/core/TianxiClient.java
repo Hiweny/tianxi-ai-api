@@ -9,17 +9,14 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
-import java.security.MessageDigest;
 import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
@@ -27,11 +24,6 @@ import javax.crypto.spec.SecretKeySpec;
 
 /**
  * 天禧 AI 模型广场协议客户端（纯 Java，不依赖 Android）。
- *
- * 复刻 APK 中的：
- *  - 游客 Token 获取（AES 加密 IMEI 生成 sn + RSA2 签名）
- *  - 模型广场列表
- *  - 模型对话（HTTP SSE + 请求体 RSA2 签名）
  */
 public final class TianxiClient {
 
@@ -39,11 +31,15 @@ public final class TianxiClient {
     public static final String MERCHANT_ID = "1213110283744128";
     public static final String CLIENT_VERSION = "4.6.0.12042";
     public static final String VERSION_CODE = "3700";
-    public static final String DEFAULT_MODEL = "aly-20260806105240-nmzkl";
+    public static final String DEFAULT_MODEL = "通义千问-3.8-Max";
 
     private static final String TOKEN_URL = "https://laa.lenovomm.com/xiaotian-m/api/m/ai/token/v4";
     private static final String LIST_URL = "https://laa.lenovomm.com/xiaotian-aisquare/api/v1/pp/modelsquare/list";
     private static final String CHAT_URL = "https://ai.lenovomm.com/cloud-ai-core/commercial/v1/chat/completion";
+
+    /** 伪装成 H5 WebView 请求，避免个别网关/WAF 对 Dalvik UA 的拦截 */
+    private static final String USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 15; Lenovo Pad) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36";
 
     /** libtianxijnikey.so 中 SafeUtils.c1() 返回的 PKCS#8 RSA 私钥（Base64） */
     private static final String RSA_KEY_B64 =
@@ -68,7 +64,6 @@ public final class TianxiClient {
     }
 
     public interface StreamListener {
-        /** HTTP 已返回 200、开始读取 SSE 时回调一次 */
         void onStart();
 
         void onDelta(String text, String reasoning);
@@ -83,13 +78,33 @@ public final class TianxiClient {
         }
     }
 
+    /** 模型元数据（来自实测，供 OpenAI /v1/models 暴露） */
     public static class ModelInfo {
+        /** 对外展示、同时也是 OpenAI 请求中的 model 主 id：中文模型名称 */
         public String id = "";
+        /** 上游真实 modelId（aly-/hsyq-/tx- 开头的内部标识） */
+        public String upstreamId = "";
+        /** 模型广场 modelName（如 千问3.8-max） */
         public String name = "";
+        /** 模型广场 modelShortName（如 通义千问-3.8-Max） */
         public String shortName = "";
+        /** 模型广场 modelCode */
         public String code = "";
         public String description = "";
         public final List<Integer> categoryIds = new ArrayList<>();
+
+        public String vendor = "";
+        public String family = "";
+        public int contextLength = 0;
+        public int maxOutputTokens = 16384;
+        public boolean supportsVision = false;
+        public boolean supportsTools = true;
+        public boolean supportsStreaming = true;
+        public boolean supportsReasoning = false;
+        public boolean supportsParallelToolCalls = true;
+        public boolean supportsSystemPrompt = true;
+        public Integer ttftMs = null;
+        public Double throughputTps = null;
     }
 
     public static class ChatResult {
@@ -105,41 +120,47 @@ public final class TianxiClient {
         public boolean refused = false;
     }
 
+    private static class Meta {
+        String vendor;
+        String family;
+        int contextLength;
+        boolean reasoning;
+        Integer ttftMs;
+        Double tps;
+
+        Meta(String vendor, String family, int contextLength, boolean reasoning, Integer ttftMs, Double tps) {
+            this.vendor = vendor;
+            this.family = family;
+            this.contextLength = contextLength;
+            this.reasoning = reasoning;
+            this.ttftMs = ttftMs;
+            this.tps = tps;
+        }
+    }
+
+    private static final Map<String, Meta> META = new LinkedHashMap<>();
+
+    static {
+        // vendor, family, verified safe context tokens, supports reasoning, TTFT(ms), tok/s
+        META.put("aly-20260806105240-nmzkl", new Meta("阿里云", "通义千问", 256000, false, 2410, 38.9));
+        META.put("hsyq-20260803105938-dqnbb", new Meta("字节跳动", "豆包", 145000, false, 3780, 38.6));
+        META.put("aly-20260827113442-bpccz", new Meta("智谱AI", "GLM", 96000, false, 1820, 40.9));
+        META.put("aly-20260522161801-rrfpk", new Meta("智谱AI", "GLM", 90000, false, 1790, 60.1));
+        META.put("tx-20260522161615-bjfqj", new Meta("腾讯混元", "Hunyuan", 17000, true, 1710, 69.2));
+        META.put("aly-20260803135229-jgizy", new Meta("阿里云", "通义千问", 256000, false, 2020, 40.5));
+        META.put("hsyq-20260522142305-mgzmh", new Meta("DeepSeek / 火山", "DeepSeek", 280000, true, 3260, 67.0));
+        META.put("aly-20260611104321-cxtjy", new Meta("阿里云", "通义千问", 256000, false, 2320, 53.5));
+        META.put("hsyq-20260318143756-drvhm", new Meta("字节跳动", "豆包", 90000, false, 2710, 41.2));
+        META.put("hsyq-20260408171910-zwugp", new Meta("字节跳动", "豆包", 27000, false, 1470, 87.3));
+        META.put("aly-20260312135112-ztgqw", new Meta("智谱AI", "GLM", 145000, false, 1830, 41.2));
+    }
+
     private final String imei;
     private final Logger logger;
     private String token;
     private long tokenAt = 0;
     private List<ModelInfo> cachedModels;
     private long modelsAt = 0;
-
-
-    /** 上游接口不可用时的内置兜底模型列表（来自 2026-12-23 实测）。 */
-    public static List<ModelInfo> builtinModels() {
-        String[][] rows = {
-                {"aly-20260806105240-nmzkl", "千问3.8-max", "通义千问-3.8-Max", "旗舰级大模型，胜任编程办公与复杂推理任务"},
-                {"hsyq-20260803105938-dqnbb", "豆包-seed-2.1-turbo", "豆包Seed2.1Turbo", "均衡型旗舰，强编程推理适配规模化生产"},
-                {"aly-20260827113442-bpccz", "阿里-glm5.2", "智谱-GLM-5.2", "阿里提供，长文创作与多轮对话稳定连贯"},
-                {"aly-20260522161801-rrfpk", "阿里-glm5.1", "智谱-GLM-5.1", "阿里提供，编码能力进阶，适配复杂工程与长程文本任务"},
-                {"tx-20260522161615-bjfqj", "腾讯混元-hy3-preview", "混元-Hy3-Preview", "融合快慢思考，推理与编码处理能力优异"},
-                {"aly-20260803135229-jgizy", "千问3.7-max", "通义千问-3.7-Max", "高性能旗舰模型，适配编程办公长文本任务"},
-                {"hsyq-20260522142305-mgzmh", "DeepSeek-v4-flash", "DeepSeek-V4FlA", "火山提供，具备深度思考能力，速度更快"},
-                {"aly-20260611104321-cxtjy", "千问3.7-plus", "通义千问-3.7-Plus", "通用高效模型，适配日常对话与内容生成场景"},
-                {"hsyq-20260318143756-drvhm", "豆包-seed-2.0-lite", "豆包-Seed2.0Lite", "通用均衡主力，适配长文档处理与内容创作"},
-                {"hsyq-20260408171910-zwugp", "豆包-seed-2.0-mini", "豆包-Seed2.0Mini", "轻量极速响应，适配高并发轻量问答场景"},
-                {"aly-20260312135112-ztgqw", "阿里-glm5", "智谱-GLM-5", "阿里提供，200K长上下文基座，适配编程开发与复杂推理"}
-        };
-        List<ModelInfo> list = new ArrayList<>();
-        for (String[] r : rows) {
-            ModelInfo m = new ModelInfo();
-            m.id = r[0];
-            m.name = r[1];
-            m.shortName = r[2];
-            m.code = r[0];
-            m.description = r[3];
-            list.add(m);
-        }
-        return list;
-    }
 
     public TianxiClient(String imei, Logger logger) {
         this.imei = (imei == null || imei.trim().isEmpty()) ? "860000000000001" : imei.trim();
@@ -171,7 +192,6 @@ public final class TianxiClient {
         return Json.write(value);
     }
 
-    /** 与 APK 中 z39.b + z39.d 一致：key 升序、k=v 用 & 连接、SHA256WithRSA、Base64。 */
     public static String sign(Map<String, Object> params) {
         TreeMap<String, String> sorted = new TreeMap<>();
         for (Map.Entry<String, Object> e : params.entrySet()) {
@@ -194,7 +214,6 @@ public final class TianxiClient {
         }
     }
 
-    /** DecryptParamUtil.encryption：AES/CBC/PKCS5Padding 后 Base64。 */
     public static String aesEncryptImei(String imei) {
         try {
             Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
@@ -293,36 +312,6 @@ public final class TianxiClient {
         throw (last instanceof Exception) ? (Exception) last : new Exception("列出模型失败");
     }
 
-    private static List<ModelInfo> parseModels(Map<String, Object> root) {
-        Map<String, ModelInfo> byId = new LinkedHashMap<>();
-        Object dataObj = root.get("data");
-        List<Object> cats = (dataObj instanceof Map) ? Json.arr(Json.obj(root, "data"), "categoryList") : new ArrayList<>();
-        for (Object c : cats) {
-            if (!(c instanceof Map)) continue;
-            @SuppressWarnings("unchecked") Map<String, Object> cat = (Map<String, Object>) c;
-            int catId = (int) number(cat.get("categoryId"), 0);
-            List<Object> list = (cat.get("modelList") instanceof List) ? Json.arr(cat, "modelList") : new ArrayList<>();
-            for (Object mo : list) {
-                if (!(mo instanceof Map)) continue;
-                @SuppressWarnings("unchecked") Map<String, Object> m = (Map<String, Object>) mo;
-                String id = Json.str(m, "modelId");
-                if (id == null || id.isEmpty()) continue;
-                ModelInfo info = byId.get(id);
-                if (info == null) {
-                    info = new ModelInfo();
-                    info.id = id;
-                    info.name = s(Json.str(m, "modelName"));
-                    info.shortName = s(Json.str(m, "modelShortName"));
-                    info.code = s(Json.str(m, "modelCode"));
-                    info.description = s(Json.str(m, "modelDesc"));
-                    byId.put(id, info);
-                }
-                if (!info.categoryIds.contains(catId)) info.categoryIds.add(catId);
-            }
-        }
-        return new ArrayList<>(byId.values());
-    }
-
     private static String s(String v) {
         return v == null ? "" : v;
     }
@@ -336,30 +325,115 @@ public final class TianxiClient {
         }
     }
 
+    private static ModelInfo buildModel(String upstreamId, String name, String shortName, String code, String desc) {
+        ModelInfo m = new ModelInfo();
+        m.upstreamId = upstreamId;
+        m.name = s(name);
+        m.shortName = s(shortName);
+        m.code = s(code);
+        m.description = s(desc);
+        // 对外 id 使用模型中文名称（短名），而不是 aly-... 这种内部 ID
+        m.id = !m.shortName.isEmpty() ? m.shortName : (!m.name.isEmpty() ? m.name : upstreamId);
+        Meta meta = META.get(upstreamId);
+        if (meta != null) {
+            m.vendor = meta.vendor;
+            m.family = meta.family;
+            m.contextLength = meta.contextLength;
+            m.supportsReasoning = meta.reasoning;
+            m.ttftMs = meta.ttftMs;
+            m.throughputTps = meta.tps;
+        } else {
+            m.vendor = "联想天禧";
+            m.family = "Tianxi";
+            m.contextLength = 32000;
+        }
+        m.maxOutputTokens = 16384;
+        m.supportsVision = false;
+        m.supportsTools = true;
+        m.supportsStreaming = true;
+        m.supportsParallelToolCalls = true;
+        m.supportsSystemPrompt = true;
+        return m;
+    }
+
+    private static List<ModelInfo> parseModels(Map<String, Object> root) {
+        Map<String, ModelInfo> byUpstream = new LinkedHashMap<>();
+        Object dataObj = root.get("data");
+        List<Object> cats = (dataObj instanceof Map) ? Json.arr(Json.obj(root, "data"), "categoryList") : new ArrayList<>();
+        for (Object c : cats) {
+            if (!(c instanceof Map)) continue;
+            @SuppressWarnings("unchecked") Map<String, Object> cat = (Map<String, Object>) c;
+            int catId = (int) number(cat.get("categoryId"), 0);
+            List<Object> list = (cat.get("modelList") instanceof List) ? Json.arr(cat, "modelList") : new ArrayList<>();
+            for (Object mo : list) {
+                if (!(mo instanceof Map)) continue;
+                @SuppressWarnings("unchecked") Map<String, Object> m = (Map<String, Object>) mo;
+                String upstreamId = Json.str(m, "modelId");
+                if (upstreamId == null || upstreamId.isEmpty()) continue;
+                ModelInfo info = byUpstream.get(upstreamId);
+                if (info == null) {
+                    info = buildModel(upstreamId,
+                            Json.str(m, "modelName"),
+                            Json.str(m, "modelShortName"),
+                            Json.str(m, "modelCode"),
+                            Json.str(m, "modelDesc"));
+                    byUpstream.put(upstreamId, info);
+                }
+                if (!info.categoryIds.contains(catId)) info.categoryIds.add(catId);
+            }
+        }
+        return new ArrayList<>(byUpstream.values());
+    }
+
+    /** 上游接口不可用时的内置兜底模型列表（来自 2026-12-23 实测）。 */
+    public static List<ModelInfo> builtinModels() {
+        String[][] rows = {
+                {"aly-20260806105240-nmzkl", "千问3.8-max", "通义千问-3.8-Max", "旗舰级大模型，胜任编程办公与复杂推理任务"},
+                {"hsyq-20260803105938-dqnbb", "豆包-seed-2.1-turbo", "豆包Seed2.1Turbo", "均衡型旗舰，强编程推理适配规模化生产"},
+                {"aly-20260827113442-bpccz", "阿里-glm5.2", "智谱-GLM-5.2", "阿里提供，长文创作与多轮对话稳定连贯"},
+                {"aly-20260522161801-rrfpk", "阿里-glm5.1", "智谱-GLM-5.1", "阿里提供，编码能力进阶，适配复杂工程与长程文本任务"},
+                {"tx-20260522161615-bjfqj", "腾讯混元-hy3-preview", "混元-Hy3-Preview", "融合快慢思考，推理与编码处理能力优异"},
+                {"aly-20260803135229-jgizy", "千问3.7-max", "通义千问-3.7-Max", "高性能旗舰模型，适配编程办公长文本任务"},
+                {"hsyq-20260522142305-mgzmh", "DeepSeek-v4-flash", "DeepSeek-V4FlA", "火山提供，具备深度思考能力，速度更快"},
+                {"aly-20260611104321-cxtjy", "千问3.7-plus", "通义千问-3.7-Plus", "通用高效模型，适配日常对话与内容生成场景"},
+                {"hsyq-20260318143756-drvhm", "豆包-seed-2.0-lite", "豆包-Seed2.0Lite", "通用均衡主力，适配长文档处理与内容创作"},
+                {"hsyq-20260408171910-zwugp", "豆包-seed-2.0-mini", "豆包-Seed2.0Mini", "轻量极速响应，适配高并发轻量问答场景"},
+                {"aly-20260312135112-ztgqw", "阿里-glm5", "智谱-GLM-5", "阿里提供，200K长上下文基座，适配编程开发与复杂推理"}
+        };
+        List<ModelInfo> list = new ArrayList<>();
+        for (String[] r : rows) {
+            list.add(buildModel(r[0], r[1], r[2], r[0], r[3]));
+        }
+        return list;
+    }
+
     // ------------------------------------------------------------------
     // 对话
     // ------------------------------------------------------------------
 
-    /**
-     * 调用模型对话接口。
-     *
-     * @param modelId       模型 modelId
-     * @param upstreamMsgs  已转换为上游格式的 messages 列表
-     * @param maxTokens     maxOutputTokens
-     * @param listener      流式回调，可为 null（非流式）
-     */
-    public ChatResult chat(String modelId, List<Object> upstreamMsgs, int maxTokens,
+    public ChatResult chat(String upstreamModelId, List<Object> upstreamMsgs, int maxTokens,
                            StreamListener listener) throws Exception {
         int maxOut = Math.max(1, Math.min(maxTokens, 16384));
         ChatResult result = null;
-        for (int attempt = 0; attempt < 2; attempt++) {
+        ApiException lastError = null;
+        boolean emitted = false;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (attempt > 0) {
+                log("[chat] 第 " + (attempt + 1) + " 次尝试 model=" + upstreamModelId);
+                try {
+                    Thread.sleep(600L * attempt);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
             String tok = getToken(attempt > 0);
             String ts = String.valueOf(System.currentTimeMillis());
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("appId", APP_ID);
             body.put("enableTrace", Boolean.TRUE);
             body.put("hasSystem", Boolean.FALSE);
-            body.put("llm", modelId);
+            body.put("llm", upstreamModelId);
             body.put("maxOutputTokens", maxOut);
             body.put("merchantId", MERCHANT_ID);
             body.put("nonce", java.util.UUID.randomUUID().toString());
@@ -377,14 +451,16 @@ public final class TianxiClient {
             body.put("sign", sign(body));
 
             HttpURLConnection conn = null;
+            boolean[] localEmitted = {emitted};
             try {
                 conn = (HttpURLConnection) new URL(CHAT_URL).openConnection();
                 conn.setRequestMethod("POST");
                 conn.setDoOutput(true);
-                conn.setConnectTimeout(15000);
+                conn.setConnectTimeout(20000);
                 conn.setReadTimeout(180000);
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                 conn.setRequestProperty("Accept", "text/event-stream");
+                conn.setRequestProperty("User-Agent", USER_AGENT);
                 conn.setRequestProperty("Authorization", "Bearer " + tok);
                 conn.setRequestProperty("user_token", tok);
                 conn.setRequestProperty("device_id", imei);
@@ -396,8 +472,9 @@ public final class TianxiClient {
                 os.close();
 
                 int status = conn.getResponseCode();
-                if (status == 401 && attempt == 0) {
+                if ((status == 401 || status == 403) && attempt == 0) {
                     drainQuietly(conn.getErrorStream());
+                    getToken(true);
                     continue;
                 }
                 if (status != 200) {
@@ -438,10 +515,10 @@ public final class TianxiClient {
                     if (!text.isEmpty()) r.text += text;
                     if (!reasoning.isEmpty()) r.reasoning += reasoning;
                     if (!text.isEmpty() || !reasoning.isEmpty()) {
+                        localEmitted[0] = true;
                         if (listener != null) listener.onDelta(text, reasoning);
                     }
-                    String llm = Json.str(data, "llm");
-                    if (llm != null && !llm.isEmpty()) r.llm = llm;
+                    if (eventLlm != null && !eventLlm.isEmpty()) r.llm = eventLlm;
                     String llmName = Json.str(data, "llmName");
                     if (llmName != null && !llmName.isEmpty()) r.llmName = llmName;
                     String fr = Json.str(data, "finishReason");
@@ -460,33 +537,31 @@ public final class TianxiClient {
                         break;
                     }
                 }
+                if (r.llm.isEmpty() && r.text.contains("文本长度超限")) {
+                    throw new ApiException(400, "上下文长度超限（上游提示：文本长度超限）");
+                }
+                if (r.llm.isEmpty() && r.text.isEmpty()) {
+                    throw new ApiException(502, "上游未返回有效内容");
+                }
                 result = r;
                 break;
             } catch (ApiException ae) {
-                throw ae;
+                lastError = ae;
+                log("[chat] 上游错误 model=" + upstreamModelId + " status=" + ae.status + " msg=" + ae.getMessage());
+                if ((ae.status >= 400 && ae.status < 500 && ae.status != 401 && ae.status != 403)
+                        || (emitted && localEmitted[0])) {
+                    throw ae;
+                }
             } catch (Exception e) {
-                if (attempt == 1) {
-                    throw new ApiException(502, "上游请求失败: " + e.getMessage());
-                }
-                log("[chat] 请求异常，重试: " + e.getMessage());
-                try {
-                    Thread.sleep(800);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                }
+                lastError = new ApiException(502, "上游请求失败: " + e);
+                log("[chat] 请求异常 model=" + upstreamModelId + " attempt=" + (attempt + 1) + " err=" + e);
+                if (emitted) throw lastError;
             } finally {
                 if (conn != null) conn.disconnect();
             }
         }
-        if (result == null) throw new ApiException(502, "上游请求失败");
-        if (result.llm.isEmpty()) {
-            // 没有拿到任何有效模型事件，通常是上游业务错误或超限
-            if (result.text.contains("文本长度超限")) {
-                throw new ApiException(400, "上下文长度超限（模型返回：文本长度超限）");
-            }
-            if (result.text.isEmpty()) {
-                throw new ApiException(502, "上游未返回有效内容");
-            }
+        if (result == null) {
+            throw lastError != null ? lastError : new ApiException(502, "上游请求失败");
         }
         return result;
     }
@@ -513,6 +588,8 @@ public final class TianxiClient {
         }
         if (status == 429) return "请求过于频繁（HTTP 429）";
         if (status == 401) return "游客 Token 已失效（HTTP 401）";
+        if (status == 403) return "上游拒绝访问（HTTP 403）";
+        if (status == 400) return "上游请求参数错误（HTTP 400）";
         return "上游返回 HTTP " + status;
     }
 
@@ -534,6 +611,7 @@ public final class TianxiClient {
             conn.setReadTimeout(readTimeout);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("User-Agent", USER_AGENT);
             if (token != null && !token.isEmpty()) {
                 conn.setRequestProperty("Authorization", "Bearer " + token);
             }

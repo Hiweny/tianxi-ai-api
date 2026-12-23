@@ -28,7 +28,7 @@ public class ApiService extends Service {
     public static final String ACTION_STOP = "com.hiweny.tianxiapi.action.STOP";
     public static final String ACTION_UPDATE = "com.hiweny.tianxiapi.action.UPDATE";
     public static final String ACTION_RESTART = "com.hiweny.tianxiapi.action.RESTART";
-    private static final String CHANNEL_ID = "tianxi_api_foreground";
+    private static final String CHANNEL_ID = "tianxi_api_foreground_v2";
     private static final int NOTIF_ID = 2001;
     private static final int FGS_TYPE_SPECIAL_USE = 0x40000000;
 
@@ -231,10 +231,11 @@ public class ApiService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager nm = getSystemService(NotificationManager.class);
             if (nm == null) return;
-            NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "天禧 API 服务", NotificationManager.IMPORTANCE_LOW);
+            NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "天禧 API 常驻通知", NotificationManager.IMPORTANCE_DEFAULT);
             ch.setShowBadge(false);
             ch.setSound(null, null);
             ch.enableVibration(false);
+            ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             nm.createNotificationChannel(ch);
         }
     }
@@ -267,19 +268,28 @@ public class ApiService extends Service {
         } else {
             b = new Notification.Builder(this);
         }
-        String title = RUNNING ? "天禧 API 正在运行" : "天禧 API 正在启动";
-        String text = RUNNING && !BASE_URL.isEmpty() ? BASE_URL : "点击打开控制台";
+        String title = RUNNING ? "天禧 API 常驻运行中" : "天禧 API 正在启动";
+        String text = RUNNING && !BASE_URL.isEmpty() ? BASE_URL + "  ·  点击打开控制台" : "正在启动本地服务…";
         b.setContentTitle(title)
                 .setContentText(text)
                 .setSmallIcon(R.drawable.ic_stat)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(contentPi)
                 .addAction(new Notification.Action.Builder(
                         android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
                         "停止服务", stopPi).build());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            b.setSilent(true);
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        }
         if (RUNNING) {
-            b.setSubText("局域网可用 · 前台保活");
+            b.setSubText("常驻通知 · 局域网可用");
         }
         return b.build();
     }

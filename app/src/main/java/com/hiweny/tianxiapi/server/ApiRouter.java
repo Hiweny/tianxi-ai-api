@@ -6,20 +6,26 @@ import com.hiweny.tianxiapi.core.TianxiClient;
 import com.hiweny.tianxiapi.core.ToolBridge;
 
 import java.io.IOException;
+import java.net.URLDecoder;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * OpenAI 兼容路由：
- *   GET  /v1/models
- *   GET  /v1/models/{id}
- *   POST /v1/chat/completions （stream / non-stream，支持 tools / tool_calls）
- *   GET  /healthz
- *   GET  /
+ *   GET  /v1/models、/v1/models/{id}
+ *   POST /v1/chat/completions、/v1/completions、/v1/responses
+ *   GET  /v1/usage、/dashboard/billing/usage、/dashboard/billing/subscription
+ *   GET  /healthz、/
+ * 不支持的接口返回标准 OpenAI 错误的 501。
  */
 public class ApiRouter implements HttpServer.Handler {
 
@@ -27,11 +33,20 @@ public class ApiRouter implements HttpServer.Handler {
         void log(String line);
     }
 
+    private static final Set<String> UNSUPPORTED = new HashSet<>(Arrays.asList(
+            "/v1/embeddings", "/embeddings",
+            "/v1/images/generations", "/v1/images/edits", "/v1/images/variations",
+            "/v1/audio/speech", "/v1/audio/transcriptions", "/v1/audio/translations",
+            "/v1/moderations", "/v1/files", "/v1/fine_tuning/jobs", "/v1/batches",
+            "/v1/vector_stores", "/v1/assistants", "/v1/threads"
+    ));
+
     private final TianxiClient client;
     private final Logger logger;
     private volatile String apiKey;
     private volatile String defaultModel;
     private final long startedAt = System.currentTimeMillis();
+    private final UsageStore usage = new UsageStore();
 
     public ApiRouter(TianxiClient client, String apiKey, String defaultModel, Logger logger) {
         this.client = client;
@@ -71,43 +86,63 @@ public class ApiRouter implements HttpServer.Handler {
                 res.text(200, "text/html; charset=utf-8", indexHtml(req));
                 return;
             }
-            if ("/healthz".equals(path) && "GET".equals(method)) {
+            if (("/healthz".equals(path) || "/health".equals(path)) && "GET".equals(method)) {
                 health(res);
                 return;
             }
-            if (path.startsWith("/v1/") || path.startsWith("/api/v1/")) {
-                if (!authorized(req)) {
-                    sendError(res, 401, "无效的 API Key，请在请求头携带 Authorization: Bearer <key>", "invalid_request_error", "invalid_api_key");
-                    return;
-                }
+            boolean apiPath = path.startsWith("/v1/") || path.startsWith("/api/v1/") || path.startsWith("/dashboard/");
+            if (apiPath && !authorized(req)) {
+                sendError(res, 401, "无效的 API Key，请在请求头携带 Authorization: Bearer <key>", "invalid_request_error", "invalid_api_key");
+                return;
             }
 
-            if (("/v1/models".equals(path) || "/api/v1/models".equals(path)) && "GET".equals(method)) {
+            if (("/v1/models".equals(path) || "/api/v1/models".equals(path) || "/models".equals(path)) && "GET".equals(method)) {
                 models(res);
                 return;
             }
-            if (path.startsWith("/v1/models/")) {
-                String id = path.substring("/v1/models/".length());
-                id = java.net.URLDecoder.decode(id, "UTF-8");
-                if ("GET".equals(method)) {
-                    modelDetail(res, id);
-                    return;
-                }
+            if ((path.startsWith("/v1/models/") || path.startsWith("/api/v1/models/")) && "GET".equals(method)) {
+                int idx = path.indexOf("/models/");
+                String id = URLDecoder.decode(path.substring(idx + "/models/".length()), "UTF-8");
+                modelDetail(res, id);
+                return;
+            }
+            if (("/v1/usage".equals(path) || "/usage".equals(path)) && "GET".equals(method)) {
+                res.json(200, Json.write(usage.snapshot(startedAt)));
+                return;
+            }
+            if (("/dashboard/billing/usage".equals(path) || "/v1/dashboard/billing/usage".equals(path)) && "GET".equals(method)) {
+                billingUsage(res);
+                return;
+            }
+            if (("/dashboard/billing/subscription".equals(path) || "/v1/dashboard/billing/subscription".equals(path)) && "GET".equals(method)) {
+                billingSubscription(res);
+                return;
             }
             if (("/v1/chat/completions".equals(path) || "/chat/completions".equals(path)
                     || "/api/v1/chat/completions".equals(path)) && "POST".equals(method)) {
                 chat(req, res);
                 return;
             }
+            if (("/v1/completions".equals(path) || "/completions".equals(path)) && "POST".equals(method)) {
+                completions(req, res);
+                return;
+            }
+            if (("/v1/responses".equals(path) || "/responses".equals(path)) && "POST".equals(method)) {
+                responses(req, res);
+                return;
+            }
+            if (UNSUPPORTED.contains(path) || path.startsWith("/v1/files/") || path.startsWith("/v1/fine_tuning/jobs/")) {
+                sendError(res, 501, "天禧模型广场未提供该接口: " + path, "invalid_request_error", "unsupported_endpoint");
+                return;
+            }
             sendError(res, 404, "未知接口: " + method + " " + path, "invalid_request_error", "not_found");
         } catch (ApiException e) {
+            log("[error] " + method + " " + path + " -> " + e.status + " " + e.getMessage());
             if (!res.headersSent()) {
                 sendError(res, e.status, e.getMessage(), "api_error", "upstream_error");
-            } else {
-                log("[error] 响应已开始后发生错误: " + e.getMessage());
             }
         } catch (Exception e) {
-            log("[error] " + req.method + " " + path + " -> " + e);
+            log("[error] " + method + " " + path + " -> " + e);
             if (!res.headersSent()) {
                 sendError(res, 500, "服务器内部错误: " + e.getMessage(), "server_error", "internal_error");
             }
@@ -120,6 +155,66 @@ public class ApiRouter implements HttpServer.Handler {
         ApiException(int status, String message) {
             super(message);
             this.status = status;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 使用统计
+    // ------------------------------------------------------------------
+
+    private static class UsageStore {
+        private final AtomicLong requests = new AtomicLong();
+        private final AtomicLong promptTokens = new AtomicLong();
+        private final AtomicLong completionTokens = new AtomicLong();
+        private final AtomicLong totalTokens = new AtomicLong();
+        private final ConcurrentHashMap<String, long[]> byModel = new ConcurrentHashMap<>();
+
+        void record(String model, TianxiClient.ChatResult r) {
+            requests.incrementAndGet();
+            long p = r == null ? 0 : r.promptTokens;
+            long c = r == null ? 0 : r.completionTokens;
+            long t = r == null ? 0 : r.totalTokens;
+            promptTokens.addAndGet(p);
+            completionTokens.addAndGet(c);
+            totalTokens.addAndGet(t);
+            long[] row = byModel.get(model);
+            if (row == null) {
+                row = new long[4];
+                long[] prev = byModel.putIfAbsent(model, row);
+                if (prev != null) row = prev;
+            }
+            synchronized (row) {
+                row[0]++;
+                row[1] += p;
+                row[2] += c;
+                row[3] += t;
+            }
+        }
+
+        Map<String, Object> snapshot(long since) {
+            Map<String, Object> root = new LinkedHashMap<>();
+            root.put("object", "usage");
+            root.put("since", since);
+            Map<String, Object> total = new LinkedHashMap<>();
+            total.put("requests", requests.get());
+            total.put("prompt_tokens", promptTokens.get());
+            total.put("completion_tokens", completionTokens.get());
+            total.put("total_tokens", totalTokens.get());
+            root.put("total", total);
+            Map<String, Object> models = new LinkedHashMap<>();
+            for (Map.Entry<String, long[]> e : byModel.entrySet()) {
+                long[] v = e.getValue();
+                Map<String, Object> m = new LinkedHashMap<>();
+                synchronized (v) {
+                    m.put("requests", v[0]);
+                    m.put("prompt_tokens", v[1]);
+                    m.put("completion_tokens", v[2]);
+                    m.put("total_tokens", v[3]);
+                }
+                models.put(e.getKey(), m);
+            }
+            root.put("by_model", models);
+            return root;
         }
     }
 
@@ -158,27 +253,44 @@ public class ApiRouter implements HttpServer.Handler {
         }
     }
 
-    private String resolveModel(String requested) throws ApiException {
+    private static String lower(String s) {
+        return s == null ? "" : s.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private TianxiClient.ModelInfo findModel(List<TianxiClient.ModelInfo> models, String q) {
+        if (q == null) return null;
+        String t = q.trim();
+        if (t.isEmpty()) return null;
+        for (TianxiClient.ModelInfo m : models) {
+            if (t.equals(m.id) || t.equals(m.upstreamId) || t.equals(m.name) || t.equals(m.code) || t.equals(m.shortName)) {
+                return m;
+            }
+        }
+        String lq = lower(t);
+        for (TianxiClient.ModelInfo m : models) {
+            if (lq.equals(lower(m.id)) || lq.equals(lower(m.upstreamId)) || lq.equals(lower(m.name))
+                    || lq.equals(lower(m.code)) || lq.equals(lower(m.shortName))) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    private TianxiClient.ModelInfo resolveModel(String requested) throws ApiException {
         String req = requested == null ? "" : requested.trim();
         List<TianxiClient.ModelInfo> models = loadModels();
         if (req.isEmpty() || "auto".equalsIgnoreCase(req) || "default".equalsIgnoreCase(req)
                 || "tianxi".equalsIgnoreCase(req) || "tianxi-ai".equalsIgnoreCase(req)) {
-            if (!defaultModel.isEmpty()) return defaultModel;
-            if (!models.isEmpty()) return models.get(0).id;
-            return TianxiClient.DEFAULT_MODEL;
+            TianxiClient.ModelInfo def = findModel(models, defaultModel);
+            if (def != null) return def;
+            if (!models.isEmpty()) return models.get(0);
+            return TianxiClient.builtinModels().get(0);
         }
-        for (TianxiClient.ModelInfo m : models) {
-            if (req.equals(m.id) || req.equals(m.name) || req.equals(m.shortName) || req.equals(m.code)) {
-                return m.id;
-            }
-        }
-        // 兜底：允许直接传上游 modelId（模型列表接口偶发失败时）
-        if (req.startsWith("aly-") || req.startsWith("hsyq-") || req.startsWith("tx-")) {
-            return req;
-        }
+        TianxiClient.ModelInfo found = findModel(models, req);
+        if (found != null) return found;
         StringBuilder ids = new StringBuilder();
         for (TianxiClient.ModelInfo m : models) {
-            if (ids.length() > 0) ids.append(", ");
+            if (ids.length() > 0) ids.append("、");
             ids.append(m.id);
         }
         throw new ApiException(404, "模型不存在: " + req + "。可用模型: " + ids);
@@ -198,21 +310,7 @@ public class ApiRouter implements HttpServer.Handler {
     }
 
     private void modelDetail(HttpServer.Response res, String id) throws Exception {
-        String resolved = resolveModel(id);
-        List<TianxiClient.ModelInfo> models = loadModels();
-        TianxiClient.ModelInfo found = null;
-        for (TianxiClient.ModelInfo m : models) {
-            if (m.id.equals(resolved)) {
-                found = m;
-                break;
-            }
-        }
-        if (found == null) {
-            found = new TianxiClient.ModelInfo();
-            found.id = resolved;
-            found.name = resolved;
-            found.shortName = resolved;
-        }
+        TianxiClient.ModelInfo found = resolveModel(id);
         res.json(200, Json.write(modelObject(found, startedAt / 1000)));
     }
 
@@ -222,9 +320,101 @@ public class ApiRouter implements HttpServer.Handler {
         o.put("object", "model");
         o.put("created", created);
         o.put("owned_by", "lenovo");
-        o.put("name", m.name);
+        o.put("name", m.id);
+        o.put("display_name", m.id);
         o.put("short_name", m.shortName);
+        o.put("model_name", m.name);
+        o.put("upstream_model_id", m.upstreamId);
+        o.put("model_code", m.code);
         o.put("description", m.description);
+        o.put("vendor", m.vendor);
+        o.put("family", m.family);
+
+        // 上下文 / 输出 限制（不同客户端可能读取不同字段名，这里都给出）
+        o.put("context_length", m.contextLength);
+        o.put("context_window", m.contextLength);
+        o.put("max_context_tokens", m.contextLength);
+        o.put("max_input_tokens", m.contextLength);
+        o.put("max_output_tokens", m.maxOutputTokens);
+        o.put("max_tokens", m.maxOutputTokens);
+
+        // 能力布尔字段（顶层平铺，兼容只读顶层字段的客户端）
+        o.put("supports_tools", m.supportsTools);
+        o.put("supports_function_calling", m.supportsTools);
+        o.put("supports_vision", m.supportsVision);
+        o.put("supports_streaming", m.supportsStreaming);
+        o.put("supports_reasoning", m.supportsReasoning);
+        o.put("supports_parallel_tool_calls", m.supportsParallelToolCalls);
+        o.put("supports_system_prompt", m.supportsSystemPrompt);
+        o.put("supports_json_mode", true);
+        o.put("supports_response_format", true);
+
+        // 统一 capabilities 对象
+        Map<String, Object> caps = new LinkedHashMap<>();
+        caps.put("vision", m.supportsVision);
+        caps.put("attachment", false);
+        caps.put("tools", m.supportsTools);
+        caps.put("tool_call", m.supportsTools);
+        caps.put("function_calling", m.supportsTools);
+        caps.put("streaming", m.supportsStreaming);
+        caps.put("reasoning", m.supportsReasoning);
+        caps.put("parallel_tool_calls", m.supportsParallelToolCalls);
+        caps.put("system_prompt", m.supportsSystemPrompt);
+        caps.put("json_mode", true);
+        caps.put("json_mode_type", "prompted");
+        caps.put("input_modalities", Arrays.asList("text"));
+        caps.put("output_modalities", Arrays.asList("text"));
+        o.put("capabilities", caps);
+
+        Map<String, Object> modalities = new LinkedHashMap<>();
+        modalities.put("input", Arrays.asList("text"));
+        modalities.put("output", Arrays.asList("text"));
+        o.put("modalities", modalities);
+        o.put("input_modalities", Arrays.asList("text"));
+        o.put("output_modalities", Arrays.asList("text"));
+
+        // 具体参数支持情况
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("max_tokens", true);
+        params.put("max_output_tokens", true);
+        params.put("stream", true);
+        params.put("tools", true);
+        params.put("parallel_tool_calls", true);
+        params.put("system_prompt", true);
+        params.put("response_format", true);
+        params.put("temperature", false);
+        params.put("top_p", false);
+        params.put("presence_penalty", false);
+        params.put("frequency_penalty", false);
+        params.put("stop", false);
+        params.put("logprobs", false);
+        params.put("seed", false);
+        params.put("vision", false);
+        o.put("parameters", params);
+
+        // 性能实测（2026-12-23，单客户端、同一提示词）
+        if (m.ttftMs != null || m.throughputTps != null) {
+            Map<String, Object> perf = new LinkedHashMap<>();
+            perf.put("ttft_ms", m.ttftMs);
+            perf.put("throughput_tps", m.throughputTps);
+            perf.put("measured_at", "2026-12-23");
+            o.put("performance", perf);
+        }
+
+        Map<String, Object> usageInfo = new LinkedHashMap<>();
+        usageInfo.put("free", true);
+        usageInfo.put("guest", true);
+        usageInfo.put("requires_login", false);
+        usageInfo.put("rate_limit_concurrency_tested", 20);
+        usageInfo.put("rate_limit_observed", false);
+        o.put("usage", usageInfo);
+
+        List<Object> tags = new ArrayList<>();
+        tags.add("text");
+        if (m.supportsTools) tags.add("tools");
+        if (m.supportsStreaming) tags.add("streaming");
+        if (m.supportsReasoning) tags.add("reasoning");
+        o.put("tags", tags);
         return o;
     }
 
@@ -233,71 +423,136 @@ public class ApiRouter implements HttpServer.Handler {
     // ------------------------------------------------------------------
 
     @SuppressWarnings("unchecked")
-    private void chat(HttpServer.Request req, HttpServer.Response res) throws Exception {
-        Map<String, Object> body;
+    private Map<String, Object> parseBody(HttpServer.Request req, HttpServer.Response res) throws IOException {
         try {
             Object parsed = Json.parse(req.bodyText());
             if (!(parsed instanceof Map)) {
                 sendError(res, 400, "请求体必须是 JSON 对象", "invalid_request_error", "invalid_body");
-                return;
+                return null;
             }
-            body = (Map<String, Object>) parsed;
+            return (Map<String, Object>) parsed;
         } catch (Exception e) {
             sendError(res, 400, "请求体不是合法 JSON: " + e.getMessage(), "invalid_request_error", "invalid_json");
-            return;
+            return null;
         }
+    }
 
+    @SuppressWarnings("unchecked")
+    private static List<Object> getTools(Map<String, Object> body) {
+        List<Object> tools = body.get("tools") instanceof List ? new ArrayList<>((List<Object>) body.get("tools")) : new ArrayList<>();
+        if (tools.isEmpty() && body.get("functions") instanceof List) {
+            // 兼容旧版 functions 参数
+            for (Object f : (List<Object>) body.get("functions")) {
+                if (!(f instanceof Map)) continue;
+                Map<String, Object> fn = (Map<String, Object>) f;
+                Map<String, Object> t = new LinkedHashMap<>();
+                t.put("type", "function");
+                t.put("function", fn);
+                tools.add(t);
+            }
+        }
+        return tools;
+    }
+
+    private static Object getToolChoice(Map<String, Object> body) {
+        Object tc = body.get("tool_choice");
+        if (tc != null) return tc;
+        Object fc = body.get("function_call");
+        if (fc instanceof String) {
+            if ("none".equals(fc)) return "none";
+            return "auto";
+        }
+        if (fc instanceof Map) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("type", "function");
+            Map<String, Object> fn = new LinkedHashMap<>();
+            fn.put("name", Json.str((Map<String, Object>) fc, "name"));
+            m.put("function", fn);
+            return m;
+        }
+        return null;
+    }
+
+    private static int getMaxTokens(Map<String, Object> body, int def) {
+        Object mt = body.get("max_completion_tokens");
+        if (!(mt instanceof Number)) mt = body.get("max_tokens");
+        if (!(mt instanceof Number)) mt = body.get("max_output_tokens");
+        int v = mt instanceof Number ? ((Number) mt).intValue() : def;
+        if (v <= 0) v = def;
+        if (v > 16384) v = 16384;
+        return v;
+    }
+
+    private static String responseFormatInstruction(Object rf) {
+        if (!(rf instanceof Map)) return null;
+        Map<String, Object> m = (Map<String, Object>) rf;
+        String type = Json.str(m, "type");
+        if ("json_object".equals(type)) {
+            return "请只输出一个合法的 JSON 对象，不要输出 Markdown 代码块、解释或额外文字。";
+        }
+        if ("json_schema".equals(type)) {
+            Map<String, Object> js = Json.obj(m, "json_schema");
+            Object schema = js.get("schema");
+            if (schema == null) schema = m.get("schema");
+            String extra = schema == null ? "" : "，JSON Schema 为：" + Json.write(schema);
+            return "请只输出符合要求的合法 JSON" + extra + "。不要输出 Markdown 代码块、解释或额外文字。";
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void chat(HttpServer.Request req, HttpServer.Response res) throws Exception {
+        Map<String, Object> body = parseBody(req, res);
+        if (body == null) return;
         List<Object> messages = body.get("messages") instanceof List ? (List<Object>) body.get("messages") : null;
         if (messages == null || messages.isEmpty()) {
             sendError(res, 400, "messages 不能为空", "invalid_request_error", "missing_messages");
             return;
         }
-        List<Object> tools = body.get("tools") instanceof List ? (List<Object>) body.get("tools") : new ArrayList<>();
-        Object toolChoice = body.get("tool_choice");
+        List<Object> tools = getTools(body);
+        Object toolChoice = getToolChoice(body);
         boolean toolsOn = PromptAdapter.toolsEnabled(tools, toolChoice);
         boolean stream = truthy(body.get("stream"));
         boolean includeUsage = false;
         Object so = body.get("stream_options");
         if (so instanceof Map) includeUsage = truthy(((Map<String, Object>) so).get("include_usage"));
 
-        int maxTokens = 2048;
-        Object mt = body.get("max_completion_tokens");
-        if (!(mt instanceof Number)) mt = body.get("max_tokens");
-        if (mt instanceof Number) maxTokens = ((Number) mt).intValue();
-        if (maxTokens <= 0) maxTokens = 2048;
-        if (maxTokens > 16384) maxTokens = 16384;
-
+        int maxTokens = getMaxTokens(body, 2048);
         String requestedModel = Json.str(body, "model");
-        String modelId;
+        TianxiClient.ModelInfo model;
         try {
-            modelId = resolveModel(requestedModel);
+            model = resolveModel(requestedModel);
         } catch (ApiException e) {
             sendError(res, e.status, e.getMessage(), "invalid_request_error", "model_not_found");
             return;
         }
-        List<Object> upstreamMessages = PromptAdapter.buildMessages(messages, tools, toolChoice);
+        String extraSystem = responseFormatInstruction(body.get("response_format"));
+        List<Object> upstreamMessages = PromptAdapter.buildMessages(messages, tools, toolChoice, extraSystem);
         String completionId = "chatcmpl-" + UUID.randomUUID().toString().replace("-", "");
         long created = System.currentTimeMillis() / 1000;
-
-        log("[chat] model=" + modelId + " stream=" + stream + " tools=" + toolsOn
+        long t0 = System.currentTimeMillis();
+        log("[chat] model=" + model.id + " (" + model.upstreamId + ") stream=" + stream + " tools=" + toolsOn
                 + " msgs=" + messages.size() + " max=" + maxTokens);
 
-        if (stream) {
-            streamChat(res, modelId, upstreamMessages, maxTokens, toolsOn, completionId, created, includeUsage, tools, toolChoice);
-        } else {
-            nonStreamChat(res, modelId, upstreamMessages, maxTokens, toolsOn, completionId, created);
+        try {
+            if (stream) {
+                streamChat(res, model, upstreamMessages, maxTokens, toolsOn, completionId, created, includeUsage, t0);
+            } else {
+                nonStreamChat(res, model, upstreamMessages, maxTokens, toolsOn, completionId, created, t0);
+            }
+        } catch (TianxiClient.ApiException e) {
+            log("[chat] 失败 model=" + model.id + " status=" + e.status + " err=" + e.getMessage());
+            if (!res.headersSent()) sendUpstreamError(res, e);
         }
     }
 
-    private void nonStreamChat(HttpServer.Response res, String modelId, List<Object> upstream,
-                               int maxTokens, boolean toolsOn, String completionId, long created) throws Exception {
-        TianxiClient.ChatResult r;
-        try {
-            r = client.chat(modelId, upstream, maxTokens, null);
-        } catch (TianxiClient.ApiException e) {
-            sendUpstreamError(res, e);
-            return;
-        }
+    private void nonStreamChat(HttpServer.Response res, TianxiClient.ModelInfo model, List<Object> upstream,
+                               int maxTokens, boolean toolsOn, String completionId, long created, long t0) throws Exception {
+        TianxiClient.ChatResult r = client.chat(model.upstreamId, upstream, maxTokens, null);
+        usage.record(model.id, r);
+        log("[chat] 完成 model=" + model.id + " prompt=" + r.promptTokens + " completion=" + r.completionTokens
+                + " elapsed=" + (System.currentTimeMillis() - t0) + "ms");
+
         List<ToolBridge.Call> calls = toolsOn ? ToolBridge.parse(r.text) : new ArrayList<>();
         String text = toolsOn ? ToolBridge.stripMarkup(r.text) : r.text;
 
@@ -323,17 +578,15 @@ public class ApiRouter implements HttpServer.Handler {
         root.put("id", completionId);
         root.put("object", "chat.completion");
         root.put("created", created);
-        root.put("model", modelId);
+        root.put("model", model.id);
         root.put("choices", choices);
         root.put("usage", usageObject(r));
-
         res.json(200, Json.write(root));
     }
 
-    @SuppressWarnings("unchecked")
-    private void streamChat(HttpServer.Response res, String modelId, List<Object> upstream,
+    private void streamChat(HttpServer.Response res, TianxiClient.ModelInfo model, List<Object> upstream,
                             int maxTokens, boolean toolsOn, final String completionId, final long created,
-                            boolean includeUsage, List<Object> tools, Object toolChoice) throws Exception {
+                            boolean includeUsage, long t0) throws Exception {
         res.headers.put("Content-Type", "text/event-stream; charset=utf-8");
         res.headers.put("Cache-Control", "no-cache");
         res.headers.put("X-Accel-Buffering", "no");
@@ -342,72 +595,53 @@ public class ApiRouter implements HttpServer.Handler {
         if (!toolsOn) {
             final boolean[] started = {false};
             final boolean[] gone = {false};
-            TianxiClient.ChatResult r;
-            try {
-                r = client.chat(modelId, upstream, maxTokens, new TianxiClient.StreamListener() {
-                    @Override
-                    public void onStart() {
-                    }
+            TianxiClient.ChatResult r = client.chat(model.upstreamId, upstream, maxTokens, new TianxiClient.StreamListener() {
+                @Override
+                public void onStart() {
+                }
 
-                    @Override
-                    public void onDelta(String text, String reasoning) {
-                        if (gone[0]) return;
-                        try {
-                            if (!started[0]) {
-                                started[0] = true;
-                                res.sendHeaders();
-                                sendRoleChunk(res, completionId, created, modelId);
-                            }
-                            Map<String, Object> delta = new LinkedHashMap<>();
-                            if (reasoning != null && !reasoning.isEmpty()) delta.put("reasoning_content", reasoning);
-                            if (text != null && !text.isEmpty()) delta.put("content", text);
-                            if (!delta.isEmpty()) {
-                                sendChunk(res, completionId, created, modelId, delta, null);
-                            }
-                        } catch (IOException e) {
-                            gone[0] = true;
-                        }
-                    }
-                });
-            } catch (TianxiClient.ApiException e) {
-                if (!res.headersSent()) {
-                    sendUpstreamError(res, e);
-                } else if (!gone[0]) {
+                @Override
+                public void onDelta(String text, String reasoning) {
+                    if (gone[0]) return;
                     try {
-                        res.write("data: [DONE]\n\n");
-                        res.end();
-                    } catch (IOException ignore) {
+                        if (!started[0]) {
+                            started[0] = true;
+                            res.sendHeaders();
+                            sendRoleChunk(res, completionId, created, model.id);
+                        }
+                        Map<String, Object> delta = new LinkedHashMap<>();
+                        if (reasoning != null && !reasoning.isEmpty()) delta.put("reasoning_content", reasoning);
+                        if (text != null && !text.isEmpty()) delta.put("content", text);
+                        if (!delta.isEmpty()) sendChunk(res, completionId, created, model.id, delta, null);
+                    } catch (IOException e) {
+                        gone[0] = true;
                     }
                 }
-                return;
-            }
-
+            });
+            usage.record(model.id, r);
+            log("[chat] 完成 model=" + model.id + " prompt=" + r.promptTokens + " completion=" + r.completionTokens
+                    + " elapsed=" + (System.currentTimeMillis() - t0) + "ms");
             if (gone[0]) return;
             if (!started[0]) {
                 started[0] = true;
                 res.sendHeaders();
-                sendRoleChunk(res, completionId, created, modelId);
+                sendRoleChunk(res, completionId, created, model.id);
             }
-            // 如果上游只返回了内容但我们的 onDelta 已经处理；这里只发结束块
-            sendFinish(res, completionId, created, modelId, mapFinish(r.finishReason), includeUsage, r);
+            sendFinish(res, completionId, created, model.id, mapFinish(r.finishReason), includeUsage, r);
             res.write("data: [DONE]\n\n");
             res.end();
             return;
         }
 
-        // 启用工具：缓冲完整回复后解析工具调用
-        TianxiClient.ChatResult r;
-        try {
-            r = client.chat(modelId, upstream, maxTokens, null);
-        } catch (TianxiClient.ApiException e) {
-            sendUpstreamError(res, e);
-            return;
-        }
+        TianxiClient.ChatResult r = client.chat(model.upstreamId, upstream, maxTokens, null);
+        usage.record(model.id, r);
+        log("[chat] 完成 model=" + model.id + " prompt=" + r.promptTokens + " completion=" + r.completionTokens
+                + " elapsed=" + (System.currentTimeMillis() - t0) + "ms");
         List<ToolBridge.Call> calls = ToolBridge.parse(r.text);
         String text = ToolBridge.stripMarkup(r.text);
 
         res.sendHeaders();
-        sendRoleChunk(res, completionId, created, modelId);
+        sendRoleChunk(res, completionId, created, model.id);
         if (!calls.isEmpty()) {
             for (int i = 0; i < calls.size(); i++) {
                 ToolBridge.Call c = calls.get(i);
@@ -423,25 +657,587 @@ public class ApiRouter implements HttpServer.Handler {
                 list.add(tc);
                 Map<String, Object> delta = new LinkedHashMap<>();
                 delta.put("tool_calls", list);
-                sendChunk(res, completionId, created, modelId, delta, null);
+                sendChunk(res, completionId, created, model.id, delta, null);
             }
-            sendFinish(res, completionId, created, modelId, "tool_calls", includeUsage, r);
+            sendFinish(res, completionId, created, model.id, "tool_calls", includeUsage, r);
         } else {
             if (!text.isEmpty()) {
-                // 按块输出，尽量模拟流式体验
                 int step = 24;
                 for (int i = 0; i < text.length(); i += step) {
                     String part = text.substring(i, Math.min(text.length(), i + step));
                     Map<String, Object> delta = new LinkedHashMap<>();
                     delta.put("content", part);
-                    sendChunk(res, completionId, created, modelId, delta, null);
+                    sendChunk(res, completionId, created, model.id, delta, null);
                 }
             }
-            sendFinish(res, completionId, created, modelId, mapFinish(r.finishReason), includeUsage, r);
+            sendFinish(res, completionId, created, model.id, mapFinish(r.finishReason), includeUsage, r);
         }
         res.write("data: [DONE]\n\n");
         res.end();
     }
+
+    // ------------------------------------------------------------------
+    // Legacy Completions
+    // ------------------------------------------------------------------
+
+    @SuppressWarnings("unchecked")
+    private void completions(HttpServer.Request req, HttpServer.Response res) throws Exception {
+        Map<String, Object> body = parseBody(req, res);
+        if (body == null) return;
+        Object promptObj = body.get("prompt");
+        String prompt = "";
+        if (promptObj instanceof String) {
+            prompt = (String) promptObj;
+        } else if (promptObj instanceof List && !((List<?>) promptObj).isEmpty()) {
+            Object first = ((List<?>) promptObj).get(0);
+            prompt = first == null ? "" : String.valueOf(first);
+        } else if (promptObj != null) {
+            prompt = String.valueOf(promptObj);
+        }
+        if (prompt.isEmpty()) {
+            sendError(res, 400, "prompt 不能为空", "invalid_request_error", "missing_prompt");
+            return;
+        }
+        TianxiClient.ModelInfo model;
+        try {
+            model = resolveModel(Json.str(body, "model"));
+        } catch (ApiException e) {
+            sendError(res, e.status, e.getMessage(), "invalid_request_error", "model_not_found");
+            return;
+        }
+        int maxTokens = getMaxTokens(body, 2048);
+        boolean stream = truthy(body.get("stream"));
+        boolean includeUsage = false;
+        Object so = body.get("stream_options");
+        if (so instanceof Map) includeUsage = truthy(((Map<String, Object>) so).get("include_usage"));
+
+        List<Object> messages = new ArrayList<>();
+        Map<String, Object> um = new LinkedHashMap<>();
+        um.put("role", "user");
+        um.put("content", prompt);
+        messages.add(um);
+        List<Object> upstream = PromptAdapter.buildMessages(messages, null, null, null);
+        String id = "cmpl-" + UUID.randomUUID().toString().replace("-", "");
+        long created = System.currentTimeMillis() / 1000;
+        log("[completions] model=" + model.id + " stream=" + stream + " prompt_len=" + prompt.length());
+
+        TianxiClient.ChatResult r = client.chat(model.upstreamId, upstream, maxTokens, null);
+        usage.record(model.id, r);
+        String finish = mapFinish(r.finishReason);
+
+        if (!stream) {
+            Map<String, Object> choice = new LinkedHashMap<>();
+            choice.put("text", r.text);
+            choice.put("index", 0);
+            choice.put("logprobs", null);
+            choice.put("finish_reason", finish);
+            List<Object> choices = new ArrayList<>();
+            choices.add(choice);
+            Map<String, Object> root = new LinkedHashMap<>();
+            root.put("id", id);
+            root.put("object", "text_completion");
+            root.put("created", created);
+            root.put("model", model.id);
+            root.put("choices", choices);
+            root.put("usage", usageObject(r));
+            res.json(200, Json.write(root));
+            return;
+        }
+
+        res.headers.put("Content-Type", "text/event-stream; charset=utf-8");
+        res.headers.put("Cache-Control", "no-cache");
+        res.chunked = true;
+        res.sendHeaders();
+        String text = r.text == null ? "" : r.text;
+        int step = 24;
+        for (int i = 0; i < text.length(); i += step) {
+            String part = text.substring(i, Math.min(text.length(), i + step));
+            Map<String, Object> choice = new LinkedHashMap<>();
+            choice.put("text", part);
+            choice.put("index", 0);
+            choice.put("logprobs", null);
+            choice.put("finish_reason", null);
+            List<Object> choices = new ArrayList<>();
+            choices.add(choice);
+            Map<String, Object> chunk = new LinkedHashMap<>();
+            chunk.put("id", id);
+            chunk.put("object", "text_completion");
+            chunk.put("created", created);
+            chunk.put("model", model.id);
+            chunk.put("choices", choices);
+            res.write("data: " + Json.write(chunk) + "\n\n");
+        }
+        Map<String, Object> choice = new LinkedHashMap<>();
+        choice.put("text", "");
+        choice.put("index", 0);
+        choice.put("logprobs", null);
+        choice.put("finish_reason", finish);
+        List<Object> choices = new ArrayList<>();
+        choices.add(choice);
+        Map<String, Object> last = new LinkedHashMap<>();
+        last.put("id", id);
+        last.put("object", "text_completion");
+        last.put("created", created);
+        last.put("model", model.id);
+        last.put("choices", choices);
+        res.write("data: " + Json.write(last) + "\n\n");
+        if (includeUsage) {
+            Map<String, Object> u = new LinkedHashMap<>();
+            u.put("id", id);
+            u.put("object", "text_completion");
+            u.put("created", created);
+            u.put("model", model.id);
+            u.put("choices", new ArrayList<>());
+            u.put("usage", usageObject(r));
+            res.write("data: " + Json.write(u) + "\n\n");
+        }
+        res.write("data: [DONE]\n\n");
+        res.end();
+    }
+
+    // ------------------------------------------------------------------
+    // Responses API（OpenAI 新版 /v1/responses）
+    // ------------------------------------------------------------------
+
+    @SuppressWarnings("unchecked")
+    private static String contentToText(Object content) {
+        if (content instanceof String) return (String) content;
+        if (content instanceof Map) {
+            Map<String, Object> m = (Map<String, Object>) content;
+            String t = Json.str(m, "text");
+            return t == null ? "" : t;
+        }
+        if (content instanceof List) {
+            StringBuilder sb = new StringBuilder();
+            for (Object part : (List<?>) content) {
+                if (part instanceof String) {
+                    if (sb.length() > 0) sb.append('\n');
+                    sb.append((String) part);
+                } else if (part instanceof Map) {
+                    Map<String, Object> pm = (Map<String, Object>) part;
+                    String type = Json.str(pm, "type");
+                    if (type == null || type.contains("text")) {
+                        String t = Json.str(pm, "text");
+                        if (t != null) {
+                            if (sb.length() > 0) sb.append('\n');
+                            sb.append(t);
+                        }
+                    }
+                }
+            }
+            return sb.toString();
+        }
+        return content == null ? "" : String.valueOf(content);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> responsesInputToMessages(Object input, String instructions) {
+        List<Object> messages = new ArrayList<>();
+        if (instructions != null && !instructions.trim().isEmpty()) {
+            Map<String, Object> sm = new LinkedHashMap<>();
+            sm.put("role", "system");
+            sm.put("content", instructions);
+            messages.add(sm);
+        }
+        if (input instanceof String) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("role", "user");
+            m.put("content", input);
+            messages.add(m);
+        } else if (input instanceof List) {
+            for (Object item : (List<Object>) input) {
+                if (item instanceof String) {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("role", "user");
+                    m.put("content", item);
+                    messages.add(m);
+                    continue;
+                }
+                if (!(item instanceof Map)) continue;
+                Map<String, Object> it = (Map<String, Object>) item;
+                String type = Json.str(it, "type");
+                if ("function_call_output".equals(type)) {
+                    Map<String, Object> tm = new LinkedHashMap<>();
+                    tm.put("role", "tool");
+                    tm.put("tool_call_id", Json.str(it, "call_id"));
+                    Object out = it.get("output");
+                    tm.put("content", out instanceof String ? out : Json.write(out));
+                    messages.add(tm);
+                    continue;
+                }
+                if ("function_call".equals(type)) {
+                    List<Object> calls = new ArrayList<>();
+                    Map<String, Object> fn = new LinkedHashMap<>();
+                    fn.put("name", Json.str(it, "name"));
+                    fn.put("arguments", Json.str(it, "arguments"));
+                    Map<String, Object> tc = new LinkedHashMap<>();
+                    tc.put("id", Json.str(it, "call_id"));
+                    tc.put("type", "function");
+                    tc.put("function", fn);
+                    calls.add(tc);
+                    Map<String, Object> am = new LinkedHashMap<>();
+                    am.put("role", "assistant");
+                    am.put("content", "");
+                    am.put("tool_calls", calls);
+                    messages.add(am);
+                    continue;
+                }
+                // message 或普通 {role, content}
+                String role = Json.str(it, "role");
+                if (role == null) role = "user";
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("role", role);
+                Object content = it.get("content");
+                if (content == null) content = it.get("text");
+                m.put("content", content == null ? "" : contentToText(content));
+                messages.add(m);
+            }
+        }
+        return messages;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> responsesToolsToChat(Object toolsObj) {
+        List<Object> out = new ArrayList<>();
+        if (!(toolsObj instanceof List)) return out;
+        for (Object t : (List<Object>) toolsObj) {
+            if (!(t instanceof Map)) continue;
+            Map<String, Object> tm = (Map<String, Object>) t;
+            if (tm.get("function") instanceof Map) {
+                out.add(tm);
+                continue;
+            }
+            Map<String, Object> fn = new LinkedHashMap<>();
+            fn.put("name", Json.str(tm, "name"));
+            fn.put("description", Json.str(tm, "description"));
+            fn.put("parameters", tm.get("parameters"));
+            Map<String, Object> conv = new LinkedHashMap<>();
+            conv.put("type", "function");
+            conv.put("function", fn);
+            out.add(conv);
+        }
+        return out;
+    }
+
+    private static Object responsesToolChoiceToChat(Object tc) {
+        if (tc instanceof Map) {
+            Map<String, Object> m = (Map<String, Object>) tc;
+            if (m.get("function") instanceof Map) return m;
+            String name = Json.str(m, "name");
+            if (name != null) {
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("type", "function");
+                Map<String, Object> fn = new LinkedHashMap<>();
+                fn.put("name", name);
+                out.put("function", fn);
+                return out;
+            }
+        }
+        return tc;
+    }
+
+    private static Map<String, Object> responseUsage(TianxiClient.ChatResult r) {
+        Map<String, Object> u = new LinkedHashMap<>();
+        u.put("input_tokens", r.promptTokens);
+        u.put("input_tokens_details", detailMap("cached_tokens", 0));
+        u.put("output_tokens", r.completionTokens);
+        u.put("output_tokens_details", detailMap("reasoning_tokens", 0));
+        u.put("total_tokens", r.totalTokens);
+        return u;
+    }
+
+    private static Map<String, Object> detailMap(String key, long value) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put(key, value);
+        return m;
+    }
+
+    private static Map<String, Object> responseMessageItem(String itemId, String text, boolean completed) {
+        Map<String, Object> part = new LinkedHashMap<>();
+        part.put("type", "output_text");
+        part.put("text", completed ? text : "");
+        part.put("annotations", new ArrayList<>());
+        List<Object> parts = new ArrayList<>();
+        if (completed) parts.add(part);
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("id", itemId);
+        item.put("type", "message");
+        item.put("status", completed ? "completed" : "in_progress");
+        item.put("role", "assistant");
+        item.put("content", parts);
+        return item;
+    }
+
+    private static Map<String, Object> responseFunctionItem(String itemId, ToolBridge.Call call, boolean completed) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("id", itemId);
+        item.put("type", "function_call");
+        item.put("status", completed ? "completed" : "in_progress");
+        item.put("call_id", call.id);
+        item.put("name", call.name);
+        item.put("arguments", completed ? call.arguments : "");
+        return item;
+    }
+
+    private static Map<String, Object> buildResponseObject(String respId, String model, long createdAt,
+                                                           String msgItemId, String text, String reasoning,
+                                                           List<ToolBridge.Call> calls, List<String> callItemIds,
+                                                           TianxiClient.ChatResult r, boolean completed) {
+        List<Object> output = new ArrayList<>();
+        if (calls != null && !calls.isEmpty()) {
+            for (int i = 0; i < calls.size(); i++) {
+                output.add(responseFunctionItem(callItemIds.get(i), calls.get(i), completed));
+            }
+        }
+        if (text != null && !text.isEmpty() || (calls == null || calls.isEmpty())) {
+            output.add(responseMessageItem(msgItemId, text == null ? "" : text, completed));
+        }
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("id", respId);
+        root.put("object", "response");
+        root.put("created_at", createdAt);
+        root.put("status", completed ? "completed" : "in_progress");
+        root.put("error", null);
+        root.put("incomplete_details", null);
+        root.put("model", model);
+        if (reasoning != null && !reasoning.isEmpty()) root.put("reasoning", reasoning);
+        root.put("output", output);
+        if (completed) {
+            root.put("output_text", text == null ? "" : text);
+            root.put("usage", responseUsage(r));
+        }
+        return root;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void responses(HttpServer.Request req, HttpServer.Response res) throws Exception {
+        Map<String, Object> body = parseBody(req, res);
+        if (body == null) return;
+        Object input = body.get("input");
+        if (input == null) input = body.get("messages");
+        if (input == null) {
+            sendError(res, 400, "input 不能为空", "invalid_request_error", "missing_input");
+            return;
+        }
+        TianxiClient.ModelInfo model;
+        try {
+            model = resolveModel(Json.str(body, "model"));
+        } catch (ApiException e) {
+            sendError(res, e.status, e.getMessage(), "invalid_request_error", "model_not_found");
+            return;
+        }
+        List<Object> openAiMessages = responsesInputToMessages(input, Json.str(body, "instructions"));
+        if (openAiMessages.isEmpty()) {
+            sendError(res, 400, "input 不能为空", "invalid_request_error", "missing_input");
+            return;
+        }
+        List<Object> tools = responsesToolsToChat(body.get("tools"));
+        Object toolChoice = responsesToolChoiceToChat(body.get("tool_choice"));
+        boolean toolsOn = PromptAdapter.toolsEnabled(tools, toolChoice);
+        int maxTokens = getMaxTokens(body, 2048);
+        boolean stream = truthy(body.get("stream"));
+        String extraSystem = null;
+        if (body.get("text") instanceof Map) {
+            extraSystem = responseFormatInstruction(((Map<String, Object>) body.get("text")).get("format"));
+        }
+        List<Object> upstream = PromptAdapter.buildMessages(openAiMessages, tools, toolChoice, extraSystem);
+        String respId = "resp_" + UUID.randomUUID().toString().replace("-", "");
+        long createdAt = System.currentTimeMillis() / 1000;
+        long t0 = System.currentTimeMillis();
+        log("[responses] model=" + model.id + " stream=" + stream + " tools=" + toolsOn + " input_msgs=" + openAiMessages.size());
+
+        TianxiClient.ChatResult r = client.chat(model.upstreamId, upstream, maxTokens, null);
+        usage.record(model.id, r);
+        log("[responses] 完成 model=" + model.id + " prompt=" + r.promptTokens + " completion=" + r.completionTokens
+                + " elapsed=" + (System.currentTimeMillis() - t0) + "ms");
+
+        List<ToolBridge.Call> calls = toolsOn ? ToolBridge.parse(r.text) : new ArrayList<>();
+        String text = toolsOn ? ToolBridge.stripMarkup(r.text) : r.text;
+        List<String> callItemIds = new ArrayList<>();
+        for (int i = 0; i < calls.size(); i++) callItemIds.add("fc_" + UUID.randomUUID().toString().replace("-", ""));
+        String msgItemId = "msg_" + UUID.randomUUID().toString().replace("-", "");
+
+        if (!stream) {
+            res.json(200, Json.write(buildResponseObject(respId, model.id, createdAt, msgItemId, text, r.reasoning, calls, callItemIds, r, true)));
+            return;
+        }
+
+        // 流式：按 OpenAI Responses API 事件序列发送（内容一次性缓冲后按块下发）
+        res.headers.put("Content-Type", "text/event-stream; charset=utf-8");
+        res.headers.put("Cache-Control", "no-cache");
+        res.headers.put("X-Accel-Buffering", "no");
+        res.chunked = true;
+        res.sendHeaders();
+        final int[] seq = {0};
+        Map<String, Object> startResp = buildResponseObject(respId, model.id, createdAt, msgItemId, "", "", calls, callItemIds, r, false);
+        sendResponseEvent(res, "response.created", seq, eventWith("response.created", seq, "response", startResp));
+        sendResponseEvent(res, "response.in_progress", seq, eventWith("response.in_progress", seq, "response", startResp));
+
+        int outputIndex = 0;
+        if (!calls.isEmpty()) {
+            for (int i = 0; i < calls.size(); i++) {
+                ToolBridge.Call c = calls.get(i);
+                String itemId = callItemIds.get(i);
+                Map<String, Object> itemAdded = responseFunctionItem(itemId, c, false);
+                Map<String, Object> ev = new LinkedHashMap<>();
+                ev.put("type", "response.output_item.added");
+                ev.put("sequence_number", seq[0]++);
+                ev.put("output_index", outputIndex);
+                ev.put("item", itemAdded);
+                sendResponseEvent(res, "response.output_item.added", seq, ev);
+
+                Map<String, Object> delta = new LinkedHashMap<>();
+                delta.put("type", "response.function_call_arguments.delta");
+                delta.put("sequence_number", seq[0]++);
+                delta.put("item_id", itemId);
+                delta.put("output_index", outputIndex);
+                delta.put("delta", c.arguments);
+                sendResponseEvent(res, "response.function_call_arguments.delta", seq, delta);
+
+                Map<String, Object> doneArgs = new LinkedHashMap<>();
+                doneArgs.put("type", "response.function_call_arguments.done");
+                doneArgs.put("sequence_number", seq[0]++);
+                doneArgs.put("item_id", itemId);
+                doneArgs.put("output_index", outputIndex);
+                doneArgs.put("arguments", c.arguments);
+                sendResponseEvent(res, "response.function_call_arguments.done", seq, doneArgs);
+
+                Map<String, Object> itemDone = new LinkedHashMap<>();
+                itemDone.put("type", "response.output_item.done");
+                itemDone.put("sequence_number", seq[0]++);
+                itemDone.put("output_index", outputIndex);
+                itemDone.put("item", responseFunctionItem(itemId, c, true));
+                sendResponseEvent(res, "response.output_item.done", seq, itemDone);
+                outputIndex++;
+            }
+        }
+        if (text != null && !text.isEmpty() || calls.isEmpty()) {
+            String safeText = text == null ? "" : text;
+            Map<String, Object> itemAdded = new LinkedHashMap<>();
+            itemAdded.put("type", "response.output_item.added");
+            itemAdded.put("sequence_number", seq[0]++);
+            itemAdded.put("output_index", outputIndex);
+            itemAdded.put("item", responseMessageItem(msgItemId, "", false));
+            sendResponseEvent(res, "response.output_item.added", seq, itemAdded);
+
+            Map<String, Object> partAdded = new LinkedHashMap<>();
+            partAdded.put("type", "response.content_part.added");
+            partAdded.put("sequence_number", seq[0]++);
+            partAdded.put("item_id", msgItemId);
+            partAdded.put("output_index", outputIndex);
+            partAdded.put("content_index", 0);
+            Map<String, Object> emptyPart = new LinkedHashMap<>();
+            emptyPart.put("type", "output_text");
+            emptyPart.put("text", "");
+            emptyPart.put("annotations", new ArrayList<>());
+            partAdded.put("part", emptyPart);
+            sendResponseEvent(res, "response.content_part.added", seq, partAdded);
+
+            int step = 24;
+            for (int i = 0; i < safeText.length(); i += step) {
+                String part = safeText.substring(i, Math.min(safeText.length(), i + step));
+                Map<String, Object> delta = new LinkedHashMap<>();
+                delta.put("type", "response.output_text.delta");
+                delta.put("sequence_number", seq[0]++);
+                delta.put("item_id", msgItemId);
+                delta.put("output_index", outputIndex);
+                delta.put("content_index", 0);
+                delta.put("delta", part);
+                sendResponseEvent(res, "response.output_text.delta", seq, delta);
+            }
+
+            Map<String, Object> textDone = new LinkedHashMap<>();
+            textDone.put("type", "response.output_text.done");
+            textDone.put("sequence_number", seq[0]++);
+            textDone.put("item_id", msgItemId);
+            textDone.put("output_index", outputIndex);
+            textDone.put("content_index", 0);
+            textDone.put("text", safeText);
+            sendResponseEvent(res, "response.output_text.done", seq, textDone);
+
+            Map<String, Object> partDone = new LinkedHashMap<>();
+            partDone.put("type", "response.content_part.done");
+            partDone.put("sequence_number", seq[0]++);
+            partDone.put("item_id", msgItemId);
+            partDone.put("output_index", outputIndex);
+            partDone.put("content_index", 0);
+            Map<String, Object> fullPart = new LinkedHashMap<>();
+            fullPart.put("type", "output_text");
+            fullPart.put("text", safeText);
+            fullPart.put("annotations", new ArrayList<>());
+            partDone.put("part", fullPart);
+            sendResponseEvent(res, "response.content_part.done", seq, partDone);
+
+            Map<String, Object> itemDone = new LinkedHashMap<>();
+            itemDone.put("type", "response.output_item.done");
+            itemDone.put("sequence_number", seq[0]++);
+            itemDone.put("output_index", outputIndex);
+            itemDone.put("item", responseMessageItem(msgItemId, safeText, true));
+            sendResponseEvent(res, "response.output_item.done", seq, itemDone);
+            outputIndex++;
+        }
+
+        Map<String, Object> finalObj = buildResponseObject(respId, model.id, createdAt, msgItemId, text, r.reasoning, calls, callItemIds, r, true);
+        Map<String, Object> completed = new LinkedHashMap<>();
+        completed.put("type", "response.completed");
+        completed.put("sequence_number", seq[0]++);
+        completed.put("response", finalObj);
+        sendResponseEvent(res, "response.completed", seq, completed);
+        res.end();
+    }
+
+    private static Map<String, Object> eventWith(String type, int[] seq, String field, Object value) {
+        Map<String, Object> ev = new LinkedHashMap<>();
+        ev.put("type", type);
+        ev.put("sequence_number", seq[0]++);
+        ev.put(field, value);
+        return ev;
+    }
+
+    private static void sendResponseEvent(HttpServer.Response res, String type, int[] seq, Map<String, Object> ev) throws IOException {
+        res.write("event: " + type + "\n");
+        res.write("data: " + Json.write(ev) + "\n\n");
+    }
+
+    // ------------------------------------------------------------------
+    // Billing / usage
+    // ------------------------------------------------------------------
+
+    private void billingUsage(HttpServer.Response res) throws IOException {
+        Map<String, Object> snap = usage.snapshot(startedAt);
+        Object totalObj = snap.get("total");
+        long total = 0;
+        if (totalObj instanceof Map) {
+            Object tt = ((Map<?, ?>) totalObj).get("total_tokens");
+            if (tt instanceof Number) total = ((Number) tt).longValue();
+        }
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("object", "list");
+        root.put("daily_costs", new ArrayList<>());
+        root.put("total_usage", total);
+        root.put("unit", "tokens");
+        res.json(200, Json.write(root));
+    }
+
+    private void billingSubscription(HttpServer.Response res) throws IOException {
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("object", "billing_subscription");
+        root.put("has_payment_method", false);
+        root.put("canceled", false);
+        root.put("canceled_at", null);
+        root.put("delinquent", false);
+        root.put("access_until", 1893456000L);
+        root.put("soft_limit_usd", 1000000);
+        root.put("hard_limit_usd", 1000000);
+        root.put("system_hard_limit_usd", 1000000);
+        root.put("plan", null);
+        root.put("account_name", "tianxi-guest");
+        res.json(200, Json.write(root));
+    }
+
+    // ------------------------------------------------------------------
+    // 响应工具
+    // ------------------------------------------------------------------
 
     private void sendRoleChunk(HttpServer.Response res, String id, long created, String model) throws IOException {
         Map<String, Object> delta = new LinkedHashMap<>();
@@ -500,10 +1296,6 @@ public class ApiRouter implements HttpServer.Handler {
         return "stop";
     }
 
-    // ------------------------------------------------------------------
-    // 响应工具
-    // ------------------------------------------------------------------
-
     private static void sendUpstreamError(HttpServer.Response res, TianxiClient.ApiException e) throws IOException {
         int status = e.status;
         if (status == 400) {
@@ -540,11 +1332,12 @@ public class ApiRouter implements HttpServer.Handler {
         Map<String, Object> o = new LinkedHashMap<>();
         o.put("status", "ok");
         o.put("service", "tianxi-ai-api");
-        o.put("version", "1.0.0");
+        o.put("version", "1.1.0");
         o.put("uptime_seconds", (System.currentTimeMillis() - startedAt) / 1000);
         o.put("default_model", defaultModel);
         o.put("imei", client.getImei());
         o.put("auth_required", !apiKey.isEmpty());
+        o.put("usage", usage.snapshot(startedAt).get("total"));
         res.json(200, Json.write(o));
     }
 
@@ -555,23 +1348,22 @@ public class ApiRouter implements HttpServer.Handler {
         return "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
                 + "<title>天禧 API</title><style>"
-                + ":root{color-scheme:light dark}body{margin:0;font:15px/1.7 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;"
+                + "body{margin:0;font:15px/1.7 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;"
                 + "background:#0b0f17;color:#e8edf6;padding:32px 20px}"
                 + ".wrap{max-width:760px;margin:0 auto}.badge{display:inline-block;padding:4px 10px;border-radius:999px;"
                 + "background:#12233f;color:#8fb7ff;font-size:12px;letter-spacing:.08em}h1{font-size:26px;margin:14px 0 6px}"
                 + "p{color:#8893a8}.card{background:#111827;border:1px solid #1f2b3f;border-radius:16px;padding:18px;margin-top:16px}"
                 + "code{background:#0b1220;border:1px solid #1f2b3f;border-radius:8px;padding:2px 7px;font-family:ui-monospace,Menlo,monospace;color:#a9c4ff}"
                 + "pre{background:#0b1220;border:1px solid #1f2b3f;border-radius:10px;padding:14px;overflow:auto;font-size:12.5px;color:#c9d6ef}"
-                + "b{color:#e8edf6}@media (prefers-color-scheme:light){body{background:#f6f8fc;color:#121826}"
-                + "p{color:#647087}.card{background:#fff;border-color:#e3e8f2}code,pre{background:#f1f4fa;border-color:#e3e8f2;color:#274a9c}}"
-                + "</style></head><body><div class='wrap'><span class='badge'>OPENAI COMPATIBLE</span>"
+                + "b{color:#e8edf6}</style></head><body><div class='wrap'><span class='badge'>OPENAI COMPATIBLE</span>"
                 + "<h1>天禧 API</h1><p>手机上的天禧模型广场桥接服务，局域网内可直接调用。</p>"
                 + "<div class='card'><b>Base URL</b><br><code>" + base + "</code>"
                 + "<p>Endpoints</p><p><code>GET /v1/models</code><br><code>POST /v1/chat/completions</code><br>"
-                + "<code>GET /healthz</code></p></div>"
+                + "<code>POST /v1/completions</code><br><code>POST /v1/responses</code><br>"
+                + "<code>GET /v1/usage</code><br><code>GET /healthz</code></p></div>"
                 + "<div class='card'><b>示例</b><pre>curl " + base + "/chat/completions \\\n"
                 + "  -H 'Content-Type: application/json' \\\n  -H 'Authorization: Bearer &lt;API Key&gt;' \\\n"
-                + "  -d '{\"model\":\"aly-20260806105240-nmzkl\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"你好\"}]}'</pre></div>"
+                + "  -d '{\"model\":\"通义千问-3.8-Max\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"你好\"}]}'</pre></div>"
                 + "</div></body></html>";
     }
 }

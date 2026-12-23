@@ -43,9 +43,10 @@ public final class PromptAdapter {
                 } else if (part instanceof Map) {
                     @SuppressWarnings("unchecked") Map<String, Object> pm = (Map<String, Object>) part;
                     String type = Json.str(pm, "type");
-                    if ("text".equals(type) || "input_text".equals(type) || type == null) {
+                    if ("text".equals(type) || "input_text".equals(type) || "output_text".equals(type) || type == null) {
                         String t = Json.str(pm, "text");
                         if (t == null) t = Json.str(pm, "input_text");
+                        if (t == null) t = Json.str(pm, "output_text");
                         if (t != null) {
                             if (sb.length() > 0) sb.append('\n');
                             sb.append(t);
@@ -62,7 +63,14 @@ public final class PromptAdapter {
     }
 
     public static List<Object> buildMessages(List<Object> openAiMessages, List<Object> tools, Object toolChoice) {
+        return buildMessages(openAiMessages, tools, toolChoice, null);
+    }
+
+    public static List<Object> buildMessages(List<Object> openAiMessages, List<Object> tools, Object toolChoice, String extraSystem) {
         StringBuilder system = new StringBuilder();
+        if (extraSystem != null && !extraSystem.trim().isEmpty()) {
+            system.append(extraSystem.trim()).append("\n");
+        }
         List<Object> out = new ArrayList<>();
         Map<String, String> toolIdToName = new LinkedHashMap<>();
 

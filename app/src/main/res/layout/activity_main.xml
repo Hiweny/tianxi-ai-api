@@ -170,6 +170,20 @@
                 android:textSize="11sp" />
 
             <TextView
+                android:id="@+id/notifyHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_chip"
+                android:paddingLeft="12dp"
+                android:paddingTop="8dp"
+                android:paddingRight="12dp"
+                android:paddingBottom="8dp"
+                android:text="常驻通知：检测中…"
+                android:textColor="@color/muted"
+                android:textSize="12sp" />
+
+            <TextView
                 android:id="@+id/btnToggle"
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
@@ -341,7 +355,7 @@
                     android:id="@+id/btnCopyConfig"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginRight="5dp"
+                    android:layout_marginRight="3dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_chip"
                     android:gravity="center"
@@ -355,15 +369,30 @@
                     android:id="@+id/btnRefreshModels"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_marginLeft="3dp"
+                    android:layout_marginRight="3dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_chip"
+                    android:gravity="center"
+                    android:paddingTop="12dp"
+                    android:paddingBottom="12dp"
+                    android:text="刷新模型"
+                    android:textColor="@color/accent"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/btnSelfTest"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginLeft="5dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_chip"
                     android:gravity="center"
                     android:paddingTop="12dp"
                     android:paddingBottom="12dp"
-                    android:text="刷新模型列表"
+                    android:text="接口自检"
                     android:textColor="@color/accent"
-                    android:textSize="13sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
 
             <LinearLayout

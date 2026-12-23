@@ -26,6 +26,7 @@ import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -249,6 +250,19 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 showModelsDialog();
+            }
+        });
+
+        findViewById(R.id.btnCopyLog).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String text = Log.text();
+                if (text == null || text.trim().isEmpty()) {
+                    Toast.makeText(MainActivity.this, "暂无日志", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                copy("tianxi-log", text);
+                Toast.makeText(MainActivity.this, "已复制全部日志（" + text.split("\n").length + " 行）", Toast.LENGTH_SHORT).show();
             }
         });
 
@@ -683,23 +697,65 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "暂无模型列表", Toast.LENGTH_SHORT).show();
             return;
         }
-        CharSequence[] items = new CharSequence[list.size()];
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(14);
         for (int i = 0; i < list.size(); i++) {
-            TianxiClient.ModelInfo m = list.get(i);
-            items[i] = (m.shortName == null ? m.name : m.shortName)
-                    + "\n" + m.id + " · " + modelMetaText(m).replace("当前：" + m.id + " · ", "")
-                    + (m.description == null || m.description.isEmpty() ? "" : "\n" + m.description);
+            final TianxiClient.ModelInfo m = list.get(i);
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackgroundResource(R.drawable.bg_inner);
+            card.setPadding(pad, pad, pad, pad);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(i == 0 ? 6 : 10);
+            lp.bottomMargin = dp(2);
+
+            TextView title = new TextView(this);
+            title.setText(m.id);
+            title.setTextColor(getColor(R.color.text));
+            title.setTextSize(15);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            card.addView(title);
+
+            TextView sub = new TextView(this);
+            sub.setText("模型 ID：" + m.upstreamId + "  ·  点击卡片复制调用名");
+            sub.setTextColor(getColor(R.color.muted));
+            sub.setTextSize(11);
+            sub.setPadding(0, dp(4), 0, 0);
+            card.addView(sub);
+
+            TextView caps = new TextView(this);
+            caps.setText(modelMetaText(m).replace("当前：" + m.id + " · ", ""));
+            caps.setTextColor(getColor(R.color.accent));
+            caps.setTextSize(11);
+            caps.setPadding(0, dp(6), 0, 0);
+            card.addView(caps);
+
+            if (m.description != null && !m.description.isEmpty()) {
+                TextView desc = new TextView(this);
+                desc.setText(m.description);
+                desc.setTextColor(getColor(R.color.text_soft));
+                desc.setTextSize(12);
+                desc.setPadding(0, dp(6), 0, 0);
+                card.addView(desc);
+            }
+
+            card.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    copy("model_id", m.id);
+                    Toast.makeText(MainActivity.this, "已复制 " + m.id, Toast.LENGTH_SHORT).show();
+                }
+            });
+            container.addView(card, lp);
         }
+        ScrollView sv = new ScrollView(this);
+        sv.setPadding(dp(18), dp(6), dp(18), dp(6));
+        sv.addView(container);
         new AlertDialog.Builder(this)
-                .setTitle("模型广场（点击复制 modelId）")
-                .setItems(items, new android.content.DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(android.content.DialogInterface dialog, int which) {
-                        TianxiClient.ModelInfo m = list.get(which);
-                        copy("model_id", m.id);
-                        Toast.makeText(MainActivity.this, "已复制 " + m.id, Toast.LENGTH_SHORT).show();
-                    }
-                })
+                .setTitle("模型广场 · " + list.size() + " 个模型")
+                .setView(sv)
                 .setPositiveButton("关闭", null)
                 .show();
     }

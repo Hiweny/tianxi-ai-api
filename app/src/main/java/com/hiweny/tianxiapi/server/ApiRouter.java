@@ -1487,7 +1487,7 @@ public class ApiRouter implements HttpServer.Handler {
         Map<String, Object> o = new LinkedHashMap<>();
         o.put("status", "ok");
         o.put("service", "tianxi-ai-api");
-        o.put("version", "1.3.0");
+        o.put("version", "1.4.0");
         o.put("uptime_seconds", (System.currentTimeMillis() - startedAt) / 1000);
         o.put("default_model", defaultModel);
         o.put("imei", client.getImei());

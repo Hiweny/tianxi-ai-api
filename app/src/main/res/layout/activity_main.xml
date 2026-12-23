@@ -65,7 +65,7 @@
                 android:paddingTop="4dp"
                 android:paddingRight="10dp"
                 android:paddingBottom="4dp"
-                android:text="v1.3"
+                android:text="v1.4"
                 android:textColor="@color/muted"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -520,6 +520,20 @@
                     android:text="运行日志"
                     android:textColor="@color/muted"
                     android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/btnCopyLog"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginRight="6dp"
+                    android:background="@drawable/bg_chip"
+                    android:paddingLeft="12dp"
+                    android:paddingTop="5dp"
+                    android:paddingRight="12dp"
+                    android:paddingBottom="5dp"
+                    android:text="复制全部"
+                    android:textColor="@color/accent"
+                    android:textSize="12sp" />
 
                 <TextView
                     android:id="@+id/btnClearLog"

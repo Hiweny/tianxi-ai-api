@@ -532,13 +532,14 @@ public final class TianxiClient {
                         }
                         if (outputSens) {
                             if (!r.text.isEmpty() || !r.reasoning.isEmpty()) {
-                                // 防撤回：模型已经输出了内容，随后被输出审核撤回，保留已生成内容并正常结束
+                                // 防撤回：模型已经输出了内容，随后被输出审核撤回。
+                                // 保留已生成内容；不立刻 break，继续读完流，避免漏掉撤回事件之后仍到达的正文分片。
                                 r.filtered = true;
                                 r.filterType = "outputSensitive";
                                 if (r.finishReason.isEmpty()) r.finishReason = "stop";
                                 log("[chat] 输出命中审核，已保留已生成内容（防撤回） model=" + upstreamModelId
                                         + " kept_chars=" + r.text.length() + " msg=" + text);
-                                break;
+                                continue;
                             }
                             log("[chat] 输出命中审核（无正文） model=" + upstreamModelId + " result=" + text);
                             throw new ApiException(400, "上游内容安全过滤（outputSensitive）：" + text);

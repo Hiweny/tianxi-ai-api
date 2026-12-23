@@ -70,7 +70,12 @@ public class ApiService extends Service {
         }
         if (intent != null && ACTION_UPDATE.equals(action)) {
             applyConfig(intent);
-            if (ROUTER != null) {
+            int newPort = Prefs.port(this);
+            if (RUNNING && newPort != PORT) {
+                Log.add("[svc] 端口变化 " + PORT + " -> " + newPort + "，重启服务");
+                stopServer();
+                startServer();
+            } else if (ROUTER != null) {
                 ROUTER.setApiKey(Prefs.apiKey(this));
                 ROUTER.setDefaultModel(Prefs.defaultModel(this));
                 Log.add("[svc] 配置已更新");

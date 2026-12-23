@@ -1,0 +1,153 @@
+# 天禧 AI API
+
+把「天禧 AI 4.6.0.12042」模型广场的 11 个模型封装成 **OpenAI 兼容的本地/局域网 API** 的 Android 应用，并附带协议逆向文档与独立 Python 客户端。
+
+> 不需要登录天禧账号，不需要在手机上安装原版 APK；使用 APK 内置的客户端签名能力获取游客 Token，即可直连模型广场。
+
+## 特性
+
+- **OpenAI 兼容**：`/v1/models`、`/v1/chat/completions`，支持流式 SSE、多轮 messages、`stream_options.include_usage`；
+- **工具调用**：支持 OpenAI `tools` / `tool_calls` / `tool_choice`（文本协议注入 + 宽容解析，11 个模型实测全部可用）；
+- **模型广场**：自动拉取模型列表，共 6 个分类、11 个去重模型，也可在 App 内切换默认模型；
+- **局域网共享**：监听 `0.0.0.0`，同一 Wi-Fi 下的电脑/其他手机可直接调用；可设置 API Key；
+- **后台保活**：前台服务 + 常驻通知 + WakeLock/WiFiLock + 15 分钟看门狗 + 开机自启 + 电池优化白名单；
+- **界面**：单页卡片式 UI，自动适配浅色/深色模式，深色线性启动图标；
+- **零第三方依赖**：Android 端纯 Java + 系统 API，APK 体积小；GitHub Actions 自动构建并发布 Release；
+- **可脱离 APK**：Python 客户端内嵌签名私钥与 AES 参数，可独立调用模型广场；也可直接复用本仓库的纯 Java 协议层（`com.hiweny.tianxiapi.core`）。
+
+## 下载
+
+- 最新 Release APK：[`TianxiAiApi.apk`](https://github.com/Hiweny/tianxi-ai-api/releases/latest)
+- 源码：[https://github.com/Hiweny/tianxi-ai-api](https://github.com/Hiweny/tianxi-ai-api)
+
+> APK 使用仓库内置的 `keystore/tianxiapi.jks` 做发布签名，便于后续覆盖安装升级；该密钥仅用于本地侧载分发，不是服务端机密。
+
+## 快速开始
+
+1. 安装 APK，打开 App；
+2. 按需修改端口（默认 `8787`）、API Key（默认 `sk-tianxi`）、默认模型；
+3. 点击 **启动服务**，允许通知权限；建议再点“电池优化白名单”；
+4. App 首页会显示：
+   - 局域网 Base URL：`http://<手机IP>:8787/v1`
+   - 本机 Base URL：`http://127.0.0.1:8787/v1`
+5. 在电脑/其他设备上配置 OpenAI 客户端：
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://192.168.1.100:8787/v1", api_key="sk-tianxi")
+resp = client.chat.completions.create(
+    model="aly-20260806105240-nmzkl",
+    messages=[{"role": "user", "content": "你好，介绍一下你自己"}],
+)
+print(resp.choices[0].message.content)
+```
+
+或直接 curl：
+
+```bash
+curl http://127.0.0.1:8787/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-tianxi" \
+  -d '{"model":"aly-20260806105240-nmzkl","messages":[{"role":"user","content":"你好"}]}'
+```
+
+接口详情、工具调用示例、错误码见 [`docs/openai-api.md`](docs/openai-api.md)。
+
+## 模型清单与能力边界
+
+当前模型广场（2026-12-23 实测）：6 个分类、11 个去重模型。
+
+| 模型 | modelId | 实测上下文 | TTFT / 吞吐 | 工具调用 | 多轮 |
+| --- | --- | ---: | ---: | :---: | :---: |
+| 通义千问-3.8-Max | `aly-20260806105240-nmzkl` | ≥ 256K | 2.41s / 38.9 tok/s | ✅ | ✅ |
+| 豆包Seed2.1Turbo | `hsyq-20260803105938-dqnbb` | ≥ 145K | 3.78s / 38.6 tok/s | ✅ | ✅ |
+| 智谱-GLM-5.2 | `aly-20260827113442-bpccz` | ≥ 96K | 1.82s / 40.9 tok/s | ✅ | ✅ |
+| 智谱-GLM-5.1 | `aly-20260522161801-rrfpk` | ≥ 90K | 1.79s / 60.1 tok/s | ✅ | ✅ |
+| 混元-Hy3-Preview | `tx-20260522161615-bjfqj` | ≥ 17K | 1.71s / 69.2 tok/s | ✅ | ✅ |
+| 通义千问-3.7-Max | `aly-20260803135229-jgizy` | ≥ 256K | 2.02s / 40.5 tok/s | ✅ | ✅ |
+| DeepSeek-V4FlA | `hsyq-20260522142305-mgzmh` | ≥ 283K | 3.26s / 67.0 tok/s | ✅ | ✅ |
+| 通义千问-3.7-Plus | `aly-20260611104321-cxtjy` | ≥ 256K | 2.32s / 53.5 tok/s | ✅ | ✅ |
+| 豆包-Seed2.0Lite | `hsyq-20260318143756-drvhm` | ≥ 90K | 2.71s / 41.2 tok/s | ✅ | ✅ |
+| 豆包-Seed2.0Mini | `hsyq-20260408171910-zwugp` | ≥ 27K | 1.47s / 87.3 tok/s | ✅ | ✅ |
+| 智谱-GLM-5 | `aly-20260312135112-ztgqw` | ≥ 145K | 1.83s / 41.2 tok/s | ✅ | ✅ |
+
+- “实测上下文”为唯一暗号长文测试通过的最大 prompt tokens；`≥` 表示只测到该值，并非标称上限。
+- 工具调用 11/11 通过（工具调用 → 工具结果回传 → 最终回答），无需工具的问题不会误调用。
+- 完整测试方法、阈值与原始数据见 [`docs/api-research.md`](docs/api-research.md) 和 `docs/data/`。
+
+## 逆向与协议
+
+- 模型列表：`POST https://laa.lenovomm.com/xiaotian-aisquare/api/v1/pp/modelsquare/list`（仅需 `Authorization: Bearer <游客Token>`）
+- 游客 Token：`POST https://laa.lenovomm.com/xiaotian-m/api/m/ai/token/v4`（RSA2 签名 + AES 加密 IMEI 作为 `sn`）
+- 模型对话：`POST https://ai.lenovomm.com/cloud-ai-core/commercial/v1/chat/completion`（SSE，请求体 RSA2 签名）
+- RSA 私钥来自 `libtianxijnikey.so` 的 `SafeUtils.c1()`，AES 参数来自 `DecryptParamUtil`
+
+完整推导、签名规则、私钥位置、字段说明见 [`docs/reverse-engineering.md`](docs/reverse-engineering.md)。
+
+## 项目结构
+
+```text
+.
+├── app/                         Android 应用（纯 Java，无第三方依赖）
+│   └── src/main/java/com/hiweny/tianxiapi/
+│       ├── MainActivity.java    单页控制台 UI
+│       ├── ApiService.java      前台服务：HTTP 服务 + 保活
+│       ├── BootReceiver.java    开机自启 + 15 分钟看门狗
+│       ├── Prefs.java / Log.java
+│       ├── core/
+│       │   ├── TianxiClient.java  签名、游客 Token、模型列表、SSE 对话
+│       │   ├── PromptAdapter.java OpenAI messages/tools → 上游协议
+│       │   ├── ToolBridge.java    工具调用解析 / 流式标记处理
+│       │   ├── Json.java / Tools.java
+│       └── server/
+│           ├── HttpServer.java    极简 HTTP/1.1 服务器（chunked SSE）
+│           └── ApiRouter.java     OpenAI 兼容路由
+├── clients/python/             独立 Python 客户端（可直接脱离 APK 调用）
+├── docs/                       逆向、API、模型研究、保活文档与原始数据
+├── tools/JvmServerMain.java    纯 JVM 启动入口（调试路由层用）
+├── keystore/tianxiapi.jks      发布签名（仅用于侧载分发）
+└── .github/workflows/android.yml  GitHub Actions 构建 + Release
+```
+
+## 本地调试
+
+不安装 Android 也能调试协议层和 OpenAI 路由：
+
+```bash
+mkdir -p /tmp/txout
+javac -encoding UTF-8 -d /tmp/txout \
+  $(find app/src/main/java/com/hiweny/tianxiapi/core app/src/main/java/com/hiweny/tianxiapi/server -name '*.java') \
+  tools/JvmServerMain.java
+java -cp /tmp/txout JvmServerMain 18787 aly-20260806105240-nmzkl sk-tianxi
+```
+
+然后访问 `http://127.0.0.1:18787/v1`。
+
+## Python 客户端
+
+```bash
+pip install requests cryptography
+python3 clients/python/tianxi_ai_client.py list
+python3 clients/python/tianxi_ai_client.py chat aly-20260806105240-nmzkl "你好"
+```
+
+不依赖 APK、不依赖本机服务；可以与 Android 端互为验证。
+
+## 构建与发布
+
+- 推送 `main` 或手动触发 `Android Build & Release` 工作流会构建 APK 并上传 artifact；
+- 推送 `v*` 标签（如 `v1.0.0`）会创建 GitHub Release 并附上 APK；
+- 发布密钥：`keystore/tianxiapi.jks`（storePassword / keyPassword：`tianxiapi123`，alias：`tianxiapi`）。
+
+## 参考与致谢
+
+本项目在工程实现上参考了作者已有的几个开源项目：
+
+- [wenxin-web-api](https://github.com/Hiweny/wenxin-web-api)：纯 Java 零依赖 Android HTTP 服务、ToolBridge 工具协议解析、前台服务保活与通知、单页控制台 UI；
+- [ds-free-api-android](https://github.com/Hiweny/ds-free-api-android)：Android APK 打包与 GitHub Actions 构建发布流程；
+- [deepseek-web-api](https://github.com/Hiweny/deepseek-web-api)：OpenAI 兼容 API 的 Android 封装思路。
+
+## 免责声明
+
+本项目仅用于学习研究与个人互操作测试，接口与模型均来自天禧 AI 模型广场公开客户端。请遵守相关服务条款与法律法规，不要高频、批量或商业滥用。因使用本项目产生的任何后果由使用者自行承担。

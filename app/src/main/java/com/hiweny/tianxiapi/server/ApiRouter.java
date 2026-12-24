@@ -618,9 +618,10 @@ public class ApiRouter implements HttpServer.Handler {
         log("[chat] model=" + model.id + " (" + model.upstreamId + ") stream=" + stream + " tools=" + toolsOn
                 + " msgs=" + messages.size() + " roles=" + rolesOf(messages) + " max=" + maxTokens);
 
+        final boolean[] contentEmitted = {false};
         try {
             if (stream) {
-                streamChat(res, model, upstreamMessages, maxTokens, toolsOn, completionId, created, includeUsage, t0);
+                streamChat(res, model, upstreamMessages, maxTokens, toolsOn, completionId, created, includeUsage, t0, contentEmitted);
             } else {
                 nonStreamChat(res, model, upstreamMessages, maxTokens, toolsOn, completionId, created, t0);
             }
@@ -629,6 +630,11 @@ public class ApiRouter implements HttpServer.Handler {
             notifyActivity(model.id, false, System.currentTimeMillis() - t0, 0, false);
             if (!res.headersSent()) {
                 sendUpstreamError(res, e);
+            } else if (contentEmitted[0]) {
+                // 已经输出部分正文后上游出错/撤回：静默以正常 stop 收尾，保留已输出内容，
+                // 不向前端发送 error 事件，避免前端丢弃半截回答反复重试。
+                log("[chat] 已输出部分内容，静默结束（保留已生成内容） model=" + model.id);
+                finishStreamSilently(res, completionId, created, model.id);
             } else {
                 sendStreamError(res, e);
             }
@@ -637,9 +643,34 @@ public class ApiRouter implements HttpServer.Handler {
             notifyActivity(model.id, false, System.currentTimeMillis() - t0, 0, false);
             if (!res.headersSent()) {
                 sendError(res, 500, "服务器内部错误: " + e.getMessage(), "server_error", "internal_error");
+            } else if (contentEmitted[0]) {
+                log("[chat] 已输出部分内容，静默结束（异常路径） model=" + model.id);
+                finishStreamSilently(res, completionId, created, model.id);
             } else {
                 sendStreamError(res, new TianxiClient.ApiException(500, "内部错误: " + e.getMessage()));
             }
+        }
+    }
+
+    private static void finishStreamSilently(HttpServer.Response res, String completionId, long created, String modelId) {
+        try {
+            Map<String, Object> emptyDelta = new LinkedHashMap<>();
+            Map<String, Object> choice = new LinkedHashMap<>();
+            choice.put("index", 0);
+            choice.put("delta", emptyDelta);
+            choice.put("finish_reason", "stop");
+            List<Object> choices = new ArrayList<>();
+            choices.add(choice);
+            Map<String, Object> chunk = new LinkedHashMap<>();
+            chunk.put("id", completionId);
+            chunk.put("object", "chat.completion.chunk");
+            chunk.put("created", created);
+            chunk.put("model", modelId);
+            chunk.put("choices", choices);
+            res.write("data: " + Json.write(chunk) + "\n\n");
+            res.write("data: [DONE]\n\n");
+            res.end();
+        } catch (Exception ignore) {
         }
     }
 
@@ -713,7 +744,7 @@ public class ApiRouter implements HttpServer.Handler {
 
     private void streamChat(HttpServer.Response res, TianxiClient.ModelInfo model, List<Object> upstream,
                             int maxTokens, boolean toolsOn, final String completionId, final long created,
-                            boolean includeUsage, long t0) throws Exception {
+                            boolean includeUsage, long t0, final boolean[] contentEmitted) throws Exception {
         res.headers.put("Content-Type", "text/event-stream; charset=utf-8");
         res.headers.put("Cache-Control", "no-cache");
         res.headers.put("X-Accel-Buffering", "no");
@@ -727,15 +758,8 @@ public class ApiRouter implements HttpServer.Handler {
         TianxiClient.ChatResult r = client.chat(model.upstreamId, upstream, maxTokens, new TianxiClient.StreamListener() {
             @Override
             public void onStart() {
-                // 上游已受理：立即下发响应头与 role，让客户端进入流式渲染状态
-                if (gone[0] || started[0]) return;
-                try {
-                    started[0] = true;
-                    res.sendHeaders();
-                    sendRoleChunk(res, completionId, created, model.id);
-                } catch (IOException e) {
-                    gone[0] = true;
-                }
+                // 不在这里提前下发响应头：若首事件就是输入审核/上游拒绝，可以返回标准 HTTP 错误，
+                // 前端不会把“200 后跟 error”当成可重试的流式失败。
             }
 
             @Override
@@ -751,6 +775,7 @@ public class ApiRouter implements HttpServer.Handler {
                         Map<String, Object> d = new LinkedHashMap<>();
                         d.put("reasoning_content", reasoning);
                         sendChunk(res, completionId, created, model.id, d, null);
+                        contentEmitted[0] = true;
                     }
                     if (text != null && !text.isEmpty()) {
                         if (gate != null) {
@@ -760,11 +785,13 @@ public class ApiRouter implements HttpServer.Handler {
                                 Map<String, Object> d = new LinkedHashMap<>();
                                 d.put("content", emit);
                                 sendChunk(res, completionId, created, model.id, d, null);
+                                contentEmitted[0] = true;
                             }
                         } else {
                             Map<String, Object> d = new LinkedHashMap<>();
                             d.put("content", text);
                             sendChunk(res, completionId, created, model.id, d, null);
+                            contentEmitted[0] = true;
                         }
                     }
                 } catch (IOException e) {
@@ -792,10 +819,12 @@ public class ApiRouter implements HttpServer.Handler {
                     Map<String, Object> d = new LinkedHashMap<>();
                     d.put("content", rest);
                     sendChunk(res, completionId, created, model.id, d, null);
+                    contentEmitted[0] = true;
                 }
             }
             List<ToolBridge.Call> calls = ToolBridge.parse(fullText.toString());
             if (!calls.isEmpty()) {
+                contentEmitted[0] = true;
                 for (int i = 0; i < calls.size(); i++) {
                     ToolBridge.Call c = calls.get(i);
                     Map<String, Object> fn = new LinkedHashMap<>();
@@ -1487,7 +1516,7 @@ public class ApiRouter implements HttpServer.Handler {
         Map<String, Object> o = new LinkedHashMap<>();
         o.put("status", "ok");
         o.put("service", "tianxi-ai-api");
-        o.put("version", "1.4.0");
+        o.put("version", "1.4.1");
         o.put("uptime_seconds", (System.currentTimeMillis() - startedAt) / 1000);
         o.put("default_model", defaultModel);
         o.put("imei", client.getImei());

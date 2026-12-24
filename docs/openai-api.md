@@ -429,3 +429,10 @@ python3 clients/python/tianxi_ai_client.py chat 通义千问-3.8-Max "你好"
 - **运行日志一键复制**：日志卡新增「复制全部」按钮，复制全部日志到剪贴板并提示行数，便于反馈问题。
 - **防撤回更稳**：收到输出审核撤回事件后不再立即中断读流，继续读完，避免漏掉撤回事件之后仍到达的正文分片。仍只能保留“上游已生成的部分”，命中点之后的内容上游未生成、无法找回。
 - 内容审核机制与边界说明见 `docs/api-research.md` 第 9 节；本网关不提供绕过输入审核的功能。
+
+## v1.4.1 更新（静默防撤回 / 避免前端重试循环）
+
+- **识别输出撤回的第三种形态**：上游撤回事件有时 `inputSensitive` 与 `outputSensitive` 都为 `false`，只有 `needClearHistory=true` + `result="换个话题试试吧"`。现在只要 `llm=null、id=null` 且满足 `outputSensitive` / `needClearHistory` / 文案含“换个话题”之一，就按输出撤回处理，不再误报 `502`。
+- **已输出部分内容后静默结束**：输出撤回或中途上游错误时，不向前端发 SSE `error`，而是保留已下发内容并直接正常 `stop` + `[DONE]`，避免前端丢弃半截回答、自动重试、再次命中审核的循环。
+- **响应头延后到首个正文/思考分片**：输入审核/生成前拒绝会返回标准 `HTTP 400 content_filter` JSON，而不是 200 + error 事件；正常生成仍逐片实时输出。
+- 日志新增 `[chat] 已输出部分内容，静默结束（保留已生成内容）`、`已保留已生成内容（静默防撤回）`，并记录撤回类型 `type=outputSensitive/needClearHistory/refusal`。

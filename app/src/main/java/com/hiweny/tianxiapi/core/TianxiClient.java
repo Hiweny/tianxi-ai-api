@@ -523,26 +523,31 @@ public final class TianxiClient {
                     }
                     // 上游拒绝/审核事件：id=null、sentenceId=0、llm=null
                     String eventId = Json.str(data, "id");
-                    if ((eventLlm == null || eventLlm.isEmpty()) && (eventId == null || eventId.isEmpty())) {
+                    boolean llmMissing = eventLlm == null || eventLlm.isEmpty();
+                    if (llmMissing && (eventId == null || eventId.isEmpty())) {
                         boolean inputSens = Boolean.TRUE.equals(data.get("inputSensitive"));
                         boolean outputSens = Boolean.TRUE.equals(data.get("outputSensitive"));
+                        boolean needClear = Boolean.TRUE.equals(data.get("needClearHistory"));
+                        boolean refusalText = text.contains("换个话题");
                         if (inputSens) {
                             log("[chat] 输入命中审核 model=" + upstreamModelId + " result=" + text);
                             throw new ApiException(400, "内容被上游安全审核拦截（inputSensitive）：" + text);
                         }
-                        if (outputSens) {
+                        // 输出审核/撤回：outputSensitive=true，或 needClearHistory=true，或明确返回“换个话题”提示
+                        // （实测同一种输出撤回有时两个 flag 都是 false，仅 needClearHistory=true）
+                        if (outputSens || needClear || refusalText) {
                             if (!r.text.isEmpty() || !r.reasoning.isEmpty()) {
-                                // 防撤回：模型已经输出了内容，随后被输出审核撤回。
-                                // 保留已生成内容；不立刻 break，继续读完流，避免漏掉撤回事件之后仍到达的正文分片。
+                                // 防撤回：保留已生成内容，不把撤回/拒绝文案交给前端；
+                                // 继续读完流，随后由网关静默正常结束，前端不会丢弃半截内容去重试。
                                 r.filtered = true;
-                                r.filterType = "outputSensitive";
+                                r.filterType = outputSens ? "outputSensitive" : (needClear ? "needClearHistory" : "refusal");
                                 if (r.finishReason.isEmpty()) r.finishReason = "stop";
-                                log("[chat] 输出命中审核，已保留已生成内容（防撤回） model=" + upstreamModelId
-                                        + " kept_chars=" + r.text.length() + " msg=" + text);
+                                log("[chat] 输出命中审核/撤回，已保留已生成内容（静默防撤回） model=" + upstreamModelId
+                                        + " kept_chars=" + r.text.length() + " type=" + r.filterType + " msg=" + text);
                                 continue;
                             }
-                            log("[chat] 输出命中审核（无正文） model=" + upstreamModelId + " result=" + text);
-                            throw new ApiException(400, "上游内容安全过滤（outputSensitive）：" + text);
+                            log("[chat] 输出命中审核/撤回（无正文） model=" + upstreamModelId + " result=" + text);
+                            throw new ApiException(400, "上游内容安全过滤：" + (text.isEmpty() ? "请换个话题" : text));
                         }
                         log("[chat] 上游拒绝请求 model=" + upstreamModelId + " event=" + payload);
                         throw new ApiException(502, "上游拒绝请求：" + (text.isEmpty() ? "请稍后重试" : text));

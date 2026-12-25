@@ -40,10 +40,10 @@ GitHub 加速代理（`gh.geekertao.top`，国内网络推荐）：
 curl -L -o TianxiAiApi.apk "https://gh.geekertao.top/https://github.com/Hiweny/tianxi-ai-api/releases/latest/download/TianxiAiApi.apk"
 ```
 
-当前固定版本 v1.4.1（代理直链）：
+当前固定版本 v1.4.2（代理直链）：
 
 ```bash
-curl -L -o TianxiAiApi.apk "https://gh.geekertao.top/https://github.com/Hiweny/tianxi-ai-api/releases/download/v1.4.1/TianxiAiApi.apk"
+curl -L -o TianxiAiApi.apk "https://gh.geekertao.top/https://github.com/Hiweny/tianxi-ai-api/releases/download/v1.4.2/TianxiAiApi.apk"
 ```
 
 下载 Python 通用版单文件（代理）：
@@ -52,7 +52,7 @@ curl -L -o TianxiAiApi.apk "https://gh.geekertao.top/https://github.com/Hiweny/t
 curl -L -o tianxi_ai_client.py "https://gh.geekertao.top/https://raw.githubusercontent.com/Hiweny/tianxi-ai-api/main/clients/python/tianxi_ai_client.py"
 ```
 
-校验：`sha256sum TianxiAiApi.apk`（v1.4.1 为 `c3d63b071b73b1a31b5feb2faec5f75c24c5d1fe3bced63856cbf3e972db21b5`）。
+校验：`sha256sum TianxiAiApi.apk`（v1.4.2 为 `3829dc9e5ee2fdf7b4bc04778125373f72abf749b9db19420e93f047ef6f2a09`）。
 
 > APK 使用仓库内置的 `keystore/tianxiapi.jks` 做发布签名，便于后续覆盖安装升级；该密钥仅用于本地侧载分发，不是服务端机密。
 

@@ -561,6 +561,7 @@ public class ApiRouter implements HttpServer.Handler {
         Object mt = body.get("max_completion_tokens");
         if (!(mt instanceof Number)) mt = body.get("max_tokens");
         if (!(mt instanceof Number)) mt = body.get("max_output_tokens");
+        if (!(mt instanceof Number)) mt = body.get("maxOutputTokens");
         int v = mt instanceof Number ? ((Number) mt).intValue() : def;
         if (v <= 0) v = def;
         if (v > 16384) v = 16384;
@@ -601,7 +602,7 @@ public class ApiRouter implements HttpServer.Handler {
         Object so = body.get("stream_options");
         if (so instanceof Map) includeUsage = truthy(((Map<String, Object>) so).get("include_usage"));
 
-        int maxTokens = getMaxTokens(body, 2048);
+        int maxTokens = getMaxTokens(body, 8192);
         String requestedModel = Json.str(body, "model");
         TianxiClient.ModelInfo model;
         try {
@@ -612,6 +613,7 @@ public class ApiRouter implements HttpServer.Handler {
         }
         String extraSystem = responseFormatInstruction(body.get("response_format"));
         List<Object> upstreamMessages = PromptAdapter.buildMessages(messages, tools, toolChoice, extraSystem);
+        Set<String> toolNames = toolNamesOf(tools);
         String completionId = "chatcmpl-" + UUID.randomUUID().toString().replace("-", "");
         long created = System.currentTimeMillis() / 1000;
         long t0 = System.currentTimeMillis();
@@ -621,9 +623,9 @@ public class ApiRouter implements HttpServer.Handler {
         final boolean[] contentEmitted = {false};
         try {
             if (stream) {
-                streamChat(res, model, upstreamMessages, maxTokens, toolsOn, completionId, created, includeUsage, t0, contentEmitted);
+                streamChat(res, model, upstreamMessages, maxTokens, toolsOn, toolNames, completionId, created, includeUsage, t0, contentEmitted);
             } else {
-                nonStreamChat(res, model, upstreamMessages, maxTokens, toolsOn, completionId, created, t0);
+                nonStreamChat(res, model, upstreamMessages, maxTokens, toolsOn, toolNames, completionId, created, t0);
             }
         } catch (TianxiClient.ApiException e) {
             log("[chat] 失败 model=" + model.id + " status=" + e.status + " err=" + e.getMessage());
@@ -702,17 +704,163 @@ public class ApiRouter implements HttpServer.Handler {
         return sb.toString();
     }
 
+    private static final class Completion {
+        TianxiClient.ChatResult r;
+        List<ToolBridge.Call> calls;
+        String text;
+    }
+
+    private static final class StreamState {
+        volatile boolean started;
+        volatile boolean done;
+        volatile boolean gone;
+    }
+
+    /** 重试时跳过上一次已经发给客户端的前缀，避免重复内容 */
+    private static final class PrefixStripper {
+        private final String prefix;
+        private int pos = 0;
+
+        PrefixStripper(String prefix) {
+            this.prefix = prefix == null ? "" : prefix;
+        }
+
+        String strip(String s) {
+            if (s == null || s.isEmpty() || pos >= prefix.length()) return s == null ? "" : s;
+            int i = 0;
+            while (i < s.length() && pos < prefix.length() && s.charAt(i) == prefix.charAt(pos)) {
+                i++;
+                pos++;
+            }
+            if (i < s.length()) {
+                // 已确定与旧前缀分叉（或旧前缀已匹配完），后续全部放行
+                pos = prefix.length();
+                return s.substring(i);
+            }
+            return "";
+        }
+    }
+
+    private static Set<String> toolNamesOf(List<Object> tools) {
+        Set<String> names = new HashSet<>();
+        if (tools == null) return names;
+        for (Object o : tools) {
+            if (!(o instanceof Map)) continue;
+            @SuppressWarnings("unchecked") Map<String, Object> tool = (Map<String, Object>) o;
+            Map<String, Object> fn = Json.obj(tool, "function");
+            if (fn.isEmpty()) fn = tool;
+            String n = Json.str(fn, "name");
+            if (n != null && !n.isEmpty()) names.add(n);
+        }
+        return names;
+    }
+
+    private static int bumpMax(int max) {
+        if (max >= 16384) return max;
+        int next = Math.max(max * 2, 4096);
+        return Math.min(next, 16384);
+    }
+
+    private static Thread startHeartbeat(final HttpServer.Response res, final StreamState st) {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    while (!st.done && !st.gone) {
+                        Thread.sleep(4000L);
+                        if (st.done || st.gone || !st.started) continue;
+                        try {
+                            // SSE 注释行，标准客户端会忽略；用于长工具调用生成期间保活/防超时
+                            res.write(": keep-alive\n\n");
+                        } catch (IOException e) {
+                            st.gone = true;
+                        }
+                    }
+                } catch (InterruptedException ignore) {
+                }
+            }
+        }, "sse-heartbeat");
+        t.setDaemon(true);
+        t.start();
+        return t;
+    }
+
+    private void ensureStreamStarted(HttpServer.Response res, StreamState st, String completionId,
+                                     long created, String modelId) throws IOException {
+        if (st.started) return;
+        res.sendHeaders();
+        sendRoleChunk(res, completionId, created, modelId);
+        st.started = true;
+    }
+
+    /**
+     * 非流式/一次性补全：工具调用被 max_tokens 截断或返回空内容时自动提升 max_tokens 重试。
+     */
+    private Completion completeWithRecovery(TianxiClient.ModelInfo model, List<Object> upstream,
+                                             int maxTokens, boolean toolsOn, Set<String> toolNames) throws Exception {
+        int maxOut = maxTokens;
+        int transientFailures = 0;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            TianxiClient.ChatResult r;
+            try {
+                r = client.chat(model.upstreamId, upstream, maxOut, null);
+            } catch (TianxiClient.ApiException ae) {
+                if (ae.status == 400) throw ae;
+                transientFailures++;
+                log("[chat] 上游请求失败，重试第 " + (attempt + 2) + " 次 model=" + model.id + " err=" + ae.getMessage());
+                if (transientFailures > 1 || attempt >= 3) throw ae;
+                try { Thread.sleep(500L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw ie; }
+                continue;
+            } catch (Exception e) {
+                transientFailures++;
+                log("[chat] 上游请求异常，重试第 " + (attempt + 2) + " 次 model=" + model.id + " err=" + e);
+                if (transientFailures > 1 || attempt >= 3) throw e;
+                try { Thread.sleep(500L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw ie; }
+                continue;
+            }
+            List<ToolBridge.Call> calls = toolsOn ? ToolBridge.parse(r.text, toolNames) : new ArrayList<>();
+            String text = toolsOn ? ToolBridge.stripMarkup(r.text) : r.text;
+            if (!r.filtered) {
+                boolean incomplete = toolsOn && ToolBridge.looksLikeToolOutput(r.text, toolNames) && calls.isEmpty();
+                boolean emptyTruncated = text.trim().isEmpty() && "length".equals(mapFinish(r.finishReason));
+                if ((incomplete || emptyTruncated) && attempt < 3) {
+                    int nextMax = bumpMax(maxOut);
+                    if (nextMax > maxOut) {
+                        log("[chat] 上游输出不完整" + (incomplete ? "（工具调用被截断）" : "（响应被截断）")
+                                + " finish=" + mapFinish(r.finishReason) + "，提升 max_tokens "
+                                + maxOut + " -> " + nextMax + " 重试 model=" + model.id);
+                        maxOut = nextMax;
+                        continue;
+                    }
+                }
+                if (incomplete) {
+                    log("[chat] 工具调用在完成前被截断 model=" + model.id + " max=" + maxOut);
+                    throw new TianxiClient.ApiException(502,
+                            "工具调用输出不完整（上游在工具参数生成完成前截断），请重试或缩短工具参数");
+                }
+            }
+            Completion c = new Completion();
+            c.r = r;
+            c.calls = calls;
+            c.text = text;
+            return c;
+        }
+        throw new TianxiClient.ApiException(502, "上游请求失败");
+    }
+
     private void nonStreamChat(HttpServer.Response res, TianxiClient.ModelInfo model, List<Object> upstream,
-                               int maxTokens, boolean toolsOn, String completionId, long created, long t0) throws Exception {
-        TianxiClient.ChatResult r = client.chat(model.upstreamId, upstream, maxTokens, null);
+                               int maxTokens, boolean toolsOn, Set<String> toolNames,
+                               String completionId, long created, long t0) throws Exception {
+        Completion c = completeWithRecovery(model, upstream, maxTokens, toolsOn, toolNames);
+        TianxiClient.ChatResult r = c.r;
         usage.record(model.id, r);
         long elapsed = System.currentTimeMillis() - t0;
         log("[chat] 完成 model=" + model.id + " prompt=" + r.promptTokens + " completion=" + r.completionTokens
                 + " elapsed=" + elapsed + "ms" + (r.filtered ? " filtered=outputSensitive(已保留内容)" : ""));
         notifyActivity(model.id, true, elapsed, r.totalTokens, r.filtered);
 
-        List<ToolBridge.Call> calls = toolsOn ? ToolBridge.parse(r.text) : new ArrayList<>();
-        String text = toolsOn ? ToolBridge.stripMarkup(r.text) : r.text;
+        List<ToolBridge.Call> calls = c.calls;
+        String text = c.text;
 
         Map<String, Object> message = new LinkedHashMap<>();
         message.put("role", "assistant");
@@ -743,90 +891,173 @@ public class ApiRouter implements HttpServer.Handler {
     }
 
     private void streamChat(HttpServer.Response res, TianxiClient.ModelInfo model, List<Object> upstream,
-                            int maxTokens, boolean toolsOn, final String completionId, final long created,
-                            boolean includeUsage, long t0, final boolean[] contentEmitted) throws Exception {
+                            int maxTokens, boolean toolsOn, final Set<String> toolNames, final String completionId,
+                            final long created, boolean includeUsage, long t0, final boolean[] contentEmitted) throws Exception {
         res.headers.put("Content-Type", "text/event-stream; charset=utf-8");
         res.headers.put("Cache-Control", "no-cache");
         res.headers.put("X-Accel-Buffering", "no");
         res.chunked = true;
 
-        final boolean[] started = {false};
-        final boolean[] gone = {false};
-        final ToolBridge.StreamGate gate = toolsOn ? new ToolBridge.StreamGate() : null;
-        final StringBuilder fullText = new StringBuilder();
+        final StreamState st = new StreamState();
+        final Thread heartbeat = startHeartbeat(res, st);
+        final StringBuilder emitted = new StringBuilder();
+        int maxOut = maxTokens;
+        TianxiClient.ChatResult result = null;
+        List<ToolBridge.Call> resultCalls = new ArrayList<>();
+        ToolBridge.StreamGate resultGate = null;
 
-        TianxiClient.ChatResult r = client.chat(model.upstreamId, upstream, maxTokens, new TianxiClient.StreamListener() {
-            @Override
-            public void onStart() {
-                // 不在这里提前下发响应头：若首事件就是输入审核/上游拒绝，可以返回标准 HTTP 错误，
-                // 前端不会把“200 后跟 error”当成可重试的流式失败。
-            }
+        try {
+            for (int attempt = 0; attempt < 4; attempt++) {
+                final StringBuilder raw = new StringBuilder();
+                final ToolBridge.StreamGate gate = toolsOn ? new ToolBridge.StreamGate(toolNames) : null;
+                final PrefixStripper stripper = (attempt > 0 && emitted.length() > 0)
+                        ? new PrefixStripper(emitted.toString()) : null;
 
-            @Override
-            public void onDelta(String text, String reasoning) {
-                if (gone[0]) return;
+                TianxiClient.ChatResult attemptResult = null;
+                Exception attemptError = null;
                 try {
-                    if (!started[0]) {
-                        started[0] = true;
-                        res.sendHeaders();
-                        sendRoleChunk(res, completionId, created, model.id);
-                    }
-                    if (reasoning != null && !reasoning.isEmpty()) {
-                        Map<String, Object> d = new LinkedHashMap<>();
-                        d.put("reasoning_content", reasoning);
-                        sendChunk(res, completionId, created, model.id, d, null);
-                        contentEmitted[0] = true;
-                    }
-                    if (text != null && !text.isEmpty()) {
-                        if (gate != null) {
-                            fullText.append(text);
-                            String emit = gate.feed(text);
-                            if (!emit.isEmpty()) {
-                                Map<String, Object> d = new LinkedHashMap<>();
-                                d.put("content", emit);
-                                sendChunk(res, completionId, created, model.id, d, null);
-                                contentEmitted[0] = true;
+                    attemptResult = client.chat(model.upstreamId, upstream, maxOut, new TianxiClient.StreamListener() {
+                        @Override
+                        public void onStart() {
+                            // 响应头延后到首个正文/工具候选出现时再发：输入审核可返回干净 HTTP 400
+                        }
+
+                        @Override
+                        public void onDelta(String text, String reasoning) {
+                            if (st.done || st.gone) return;
+                            try {
+                                if (reasoning != null && !reasoning.isEmpty()) {
+                                    ensureStreamStarted(res, st, completionId, created, model.id);
+                                    Map<String, Object> d = new LinkedHashMap<>();
+                                    d.put("reasoning_content", reasoning);
+                                    sendChunk(res, completionId, created, model.id, d, null);
+                                    contentEmitted[0] = true;
+                                }
+                                if (text == null || text.isEmpty()) return;
+                                String chunk = stripper != null ? stripper.strip(text) : text;
+                                if (chunk.isEmpty()) return;
+                                raw.append(chunk);
+                                if (gate != null) {
+                                    String emit = gate.feed(chunk);
+                                    if (gate.isCandidate()) {
+                                        ensureStreamStarted(res, st, completionId, created, model.id);
+                                    }
+                                    if (!emit.isEmpty()) {
+                                        ensureStreamStarted(res, st, completionId, created, model.id);
+                                        Map<String, Object> d = new LinkedHashMap<>();
+                                        d.put("content", emit);
+                                        sendChunk(res, completionId, created, model.id, d, null);
+                                        emitted.append(emit);
+                                        contentEmitted[0] = true;
+                                    }
+                                } else {
+                                    ensureStreamStarted(res, st, completionId, created, model.id);
+                                    Map<String, Object> d = new LinkedHashMap<>();
+                                    d.put("content", chunk);
+                                    sendChunk(res, completionId, created, model.id, d, null);
+                                    emitted.append(chunk);
+                                    contentEmitted[0] = true;
+                                }
+                            } catch (IOException ioe) {
+                                st.gone = true;
                             }
-                        } else {
-                            Map<String, Object> d = new LinkedHashMap<>();
-                            d.put("content", text);
-                            sendChunk(res, completionId, created, model.id, d, null);
-                            contentEmitted[0] = true;
+                        }
+                    });
+                } catch (Exception e) {
+                    attemptError = e;
+                }
+
+                if (st.gone) {
+                    log("[chat] 客户端已断开，停止生成 model=" + model.id);
+                    return;
+                }
+
+                String rawText = raw.toString();
+                boolean toolCandidate = toolsOn && ToolBridge.looksLikeToolOutput(rawText, toolNames);
+                List<ToolBridge.Call> attemptCalls = toolsOn
+                        ? ToolBridge.parse(rawText, toolNames) : new ArrayList<>();
+
+                if (attemptResult != null) {
+                    boolean incomplete = toolsOn && !attemptResult.filtered
+                            && toolCandidate && attemptCalls.isEmpty();
+                    boolean emptyTruncated = rawText.trim().isEmpty()
+                            && "length".equals(mapFinish(attemptResult.finishReason));
+                    if (!attemptResult.filtered && (incomplete || emptyTruncated) && attempt < 3) {
+                        int nextMax = bumpMax(maxOut);
+                        if (nextMax > maxOut) {
+                            log("[chat] 上游输出不完整" + (incomplete ? "（工具调用被截断）" : "（响应被截断）")
+                                    + " finish=" + mapFinish(attemptResult.finishReason) + "，提升 max_tokens "
+                                    + maxOut + " -> " + nextMax + " 重试 model=" + model.id);
+                            maxOut = nextMax;
+                            continue;
                         }
                     }
-                } catch (IOException e) {
-                    gone[0] = true;
+                    if (incomplete) {
+                        log("[chat] 工具调用在完成前被截断 model=" + model.id + " max=" + maxOut);
+                        sendStreamError(res, new TianxiClient.ApiException(502,
+                                "工具调用输出不完整（上游在工具参数生成完成前截断），请重试或缩短工具参数"));
+                        return;
+                    }
+                    result = attemptResult;
+                    resultCalls = attemptCalls;
+                    resultGate = gate;
+                    break;
                 }
-            }
-        });
-        usage.record(model.id, r);
-        long elapsed = System.currentTimeMillis() - t0;
-        log("[chat] 完成 model=" + model.id + " prompt=" + r.promptTokens + " completion=" + r.completionTokens
-                + " elapsed=" + elapsed + "ms" + (r.filtered ? " filtered=outputSensitive(已保留内容)" : ""));
-        notifyActivity(model.id, true, elapsed, r.totalTokens, r.filtered);
-        if (gone[0]) return;
-        if (!started[0]) {
-            started[0] = true;
-            res.sendHeaders();
-            sendRoleChunk(res, completionId, created, model.id);
-        }
 
-        if (toolsOn) {
-            // 流式工具调用：正文（<tool_calls> 之前）已实时下发，结束时解析并下发 tool_calls 增量
-            if (gate != null && !gate.sawTool()) {
-                String rest = gate.finish();
-                if (!rest.isEmpty()) {
-                    Map<String, Object> d = new LinkedHashMap<>();
-                    d.put("content", rest);
-                    sendChunk(res, completionId, created, model.id, d, null);
-                    contentEmitted[0] = true;
+                log("[chat] 请求异常 model=" + model.id + " attempt=" + (attempt + 1) + " err=" + attemptError);
+                if (attemptError instanceof TianxiClient.ApiException) {
+                    TianxiClient.ApiException ae = (TianxiClient.ApiException) attemptError;
+                    log("[chat] 上游错误 model=" + model.id + " status=" + ae.status + " msg=" + ae.getMessage());
+                    if (ae.status == 400) throw ae;
+                }
+                boolean hasPartial = rawText.length() > 0 || emitted.length() > 0;
+                if (attempt >= 3 || !hasPartial) {
+                    if (toolsOn && toolCandidate && attemptCalls.isEmpty()) {
+                        sendStreamError(res, new TianxiClient.ApiException(502,
+                                "工具调用生成中断（上游连接异常），请重试"));
+                        return;
+                    }
+                    throw (Exception) attemptError;
+                }
+                if (toolCandidate && attemptCalls.isEmpty()) {
+                    int nextMax = bumpMax(maxOut);
+                    if (nextMax > maxOut) maxOut = nextMax;
+                }
+                log("[chat] 上游流中断，保留已输出内容并重试第 " + (attempt + 2) + " 次 model=" + model.id
+                        + (maxOut > maxTokens ? " max_tokens=" + maxOut : ""));
+                try {
+                    Thread.sleep(500L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw ie;
                 }
             }
-            List<ToolBridge.Call> calls = ToolBridge.parse(fullText.toString());
-            if (!calls.isEmpty()) {
+
+            if (result == null) {
+                throw new TianxiClient.ApiException(502, "上游请求失败（多次重试仍未完成）");
+            }
+
+            usage.record(model.id, result);
+            long elapsed = System.currentTimeMillis() - t0;
+            log("[chat] 完成 model=" + model.id + " prompt=" + result.promptTokens + " completion=" + result.completionTokens
+                    + " elapsed=" + elapsed + "ms" + (result.filtered ? " filtered=outputSensitive(已保留内容)" : ""));
+            notifyActivity(model.id, true, elapsed, result.totalTokens, result.filtered);
+
+            // 先让闸门决定挂起内容是否属于裸 JSON 工具调用，再收尾
+            String rest = resultGate != null ? resultGate.finish() : "";
+            if (!rest.isEmpty() && resultCalls.isEmpty()) {
+                ensureStreamStarted(res, st, completionId, created, model.id);
+                Map<String, Object> d = new LinkedHashMap<>();
+                d.put("content", rest);
+                sendChunk(res, completionId, created, model.id, d, null);
+                emitted.append(rest);
                 contentEmitted[0] = true;
-                for (int i = 0; i < calls.size(); i++) {
-                    ToolBridge.Call c = calls.get(i);
+            }
+            ensureStreamStarted(res, st, completionId, created, model.id);
+            if (toolsOn && !resultCalls.isEmpty()) {
+                contentEmitted[0] = true;
+                for (int i = 0; i < resultCalls.size(); i++) {
+                    ToolBridge.Call c = resultCalls.get(i);
                     Map<String, Object> fn = new LinkedHashMap<>();
                     fn.put("name", c.name);
                     fn.put("arguments", c.arguments);
@@ -841,20 +1072,16 @@ public class ApiRouter implements HttpServer.Handler {
                     delta.put("tool_calls", list);
                     sendChunk(res, completionId, created, model.id, delta, null);
                 }
-                sendFinish(res, completionId, created, model.id, "tool_calls", includeUsage, usageAdjust(r, fullText));
+                sendFinish(res, completionId, created, model.id, "tool_calls", includeUsage, result);
             } else {
-                sendFinish(res, completionId, created, model.id, mapFinish(r.finishReason), includeUsage, r);
+                sendFinish(res, completionId, created, model.id, mapFinish(result.finishReason), includeUsage, result);
             }
-        } else {
-            sendFinish(res, completionId, created, model.id, mapFinish(r.finishReason), includeUsage, r);
+            res.write("data: [DONE]\n\n");
+            res.end();
+        } finally {
+            st.done = true;
+            heartbeat.interrupt();
         }
-        res.write("data: [DONE]\n\n");
-        res.end();
-    }
-
-    /** 工具模式下正文里含标记，上游 usage 仍按全量计；这里保持原 usage。 */
-    private static TianxiClient.ChatResult usageAdjust(TianxiClient.ChatResult r, StringBuilder ignored) {
-        return r;
     }
 
     // ------------------------------------------------------------------
@@ -1215,25 +1442,27 @@ public class ApiRouter implements HttpServer.Handler {
         List<Object> tools = responsesToolsToChat(body.get("tools"));
         Object toolChoice = responsesToolChoiceToChat(body.get("tool_choice"));
         boolean toolsOn = PromptAdapter.toolsEnabled(tools, toolChoice);
-        int maxTokens = getMaxTokens(body, 2048);
+        int maxTokens = getMaxTokens(body, 8192);
         boolean stream = truthy(body.get("stream"));
         String extraSystem = null;
         if (body.get("text") instanceof Map) {
             extraSystem = responseFormatInstruction(((Map<String, Object>) body.get("text")).get("format"));
         }
         List<Object> upstream = PromptAdapter.buildMessages(openAiMessages, tools, toolChoice, extraSystem);
+        Set<String> toolNames = toolNamesOf(tools);
         String respId = "resp_" + UUID.randomUUID().toString().replace("-", "");
         long createdAt = System.currentTimeMillis() / 1000;
         long t0 = System.currentTimeMillis();
         log("[responses] model=" + model.id + " stream=" + stream + " tools=" + toolsOn + " input_msgs=" + openAiMessages.size());
 
-        TianxiClient.ChatResult r = client.chat(model.upstreamId, upstream, maxTokens, null);
+        Completion comp = completeWithRecovery(model, upstream, maxTokens, toolsOn, toolNames);
+        TianxiClient.ChatResult r = comp.r;
         usage.record(model.id, r);
         log("[responses] 完成 model=" + model.id + " prompt=" + r.promptTokens + " completion=" + r.completionTokens
                 + " elapsed=" + (System.currentTimeMillis() - t0) + "ms");
 
-        List<ToolBridge.Call> calls = toolsOn ? ToolBridge.parse(r.text) : new ArrayList<>();
-        String text = toolsOn ? ToolBridge.stripMarkup(r.text) : r.text;
+        List<ToolBridge.Call> calls = comp.calls;
+        String text = comp.text;
         List<String> callItemIds = new ArrayList<>();
         for (int i = 0; i < calls.size(); i++) callItemIds.add("fc_" + UUID.randomUUID().toString().replace("-", ""));
         String msgItemId = "msg_" + UUID.randomUUID().toString().replace("-", "");
@@ -1516,7 +1745,7 @@ public class ApiRouter implements HttpServer.Handler {
         Map<String, Object> o = new LinkedHashMap<>();
         o.put("status", "ok");
         o.put("service", "tianxi-ai-api");
-        o.put("version", "1.4.1");
+        o.put("version", "1.4.2");
         o.put("uptime_seconds", (System.currentTimeMillis() - startedAt) / 1000);
         o.put("default_model", defaultModel);
         o.put("imei", client.getImei());

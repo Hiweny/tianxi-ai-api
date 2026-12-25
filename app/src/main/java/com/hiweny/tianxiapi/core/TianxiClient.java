@@ -33,9 +33,14 @@ public final class TianxiClient {
     public static final String VERSION_CODE = "3700";
     public static final String DEFAULT_MODEL = "通义千问-3.8-Max";
 
-    private static final String TOKEN_URL = "https://laa.lenovomm.com/xiaotian-m/api/m/ai/token/v4";
-    private static final String LIST_URL = "https://laa.lenovomm.com/xiaotian-aisquare/api/v1/pp/modelsquare/list";
-    private static final String CHAT_URL = "https://ai.lenovomm.com/cloud-ai-core/commercial/v1/chat/completion";
+    private static String conf(String key, String def) {
+        String v = System.getProperty("tianxi." + key);
+        return (v == null || v.trim().isEmpty()) ? def : v.trim();
+    }
+
+    private static final String TOKEN_URL = conf("tokenUrl", "https://laa.lenovomm.com/xiaotian-m/api/m/ai/token/v4");
+    private static final String LIST_URL = conf("listUrl", "https://laa.lenovomm.com/xiaotian-aisquare/api/v1/pp/modelsquare/list");
+    private static final String CHAT_URL = conf("chatUrl", "https://ai.lenovomm.com/cloud-ai-core/commercial/v1/chat/completion");
 
     /** 伪装成 H5 WebView 请求，避免个别网关/WAF 对 Dalvik UA 的拦截 */
     private static final String USER_AGENT =
@@ -493,6 +498,7 @@ public final class TianxiClient {
 
                 if (listener != null) listener.onStart();
                 ChatResult r = new ChatResult();
+                boolean sawEnd = false;
                 BufferedReader reader = new BufferedReader(
                         new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
                 String line;
@@ -500,7 +506,10 @@ public final class TianxiClient {
                     if (!line.startsWith("data:")) continue;
                     String payload = line.substring(5).trim();
                     if (payload.isEmpty()) continue;
-                    if ("[DONE]".equals(payload)) break;
+                    if ("[DONE]".equals(payload)) {
+                        sawEnd = true;
+                        break;
+                    }
                     Map<String, Object> ev;
                     try {
                         ev = Json.parseObj(payload);
@@ -542,9 +551,10 @@ public final class TianxiClient {
                                 r.filtered = true;
                                 r.filterType = outputSens ? "outputSensitive" : (needClear ? "needClearHistory" : "refusal");
                                 if (r.finishReason.isEmpty()) r.finishReason = "stop";
+                                sawEnd = true;
                                 log("[chat] 输出命中审核/撤回，已保留已生成内容（静默防撤回） model=" + upstreamModelId
                                         + " kept_chars=" + r.text.length() + " type=" + r.filterType + " msg=" + text);
-                                continue;
+                                break;
                             }
                             log("[chat] 输出命中审核/撤回（无正文） model=" + upstreamModelId + " result=" + text);
                             throw new ApiException(400, "上游内容安全过滤：" + (text.isEmpty() ? "请换个话题" : text));
@@ -562,7 +572,10 @@ public final class TianxiClient {
                     String llmName = Json.str(data, "llmName");
                     if (llmName != null && !llmName.isEmpty()) r.llmName = llmName;
                     String fr = Json.str(data, "finishReason");
-                    if (fr != null && !fr.isEmpty()) r.finishReason = fr;
+                    if (fr != null && !fr.isEmpty()) {
+                        r.finishReason = fr;
+                        sawEnd = true;
+                    }
                     Object refused = data.get("refused");
                     if (Boolean.TRUE.equals(refused)) r.refused = true;
                     Map<String, Object> usage = Json.obj(data, "usage");
@@ -573,9 +586,13 @@ public final class TianxiClient {
                         r.hasUsage = true;
                     }
                     Object isEnd = data.get("isEnd");
-                    if ((Boolean.TRUE.equals(isEnd) || "true".equals(String.valueOf(isEnd))) && r.hasUsage) {
-                        break;
+                    if (Boolean.TRUE.equals(isEnd) || "true".equals(String.valueOf(isEnd))) {
+                        sawEnd = true;
                     }
+                    if (sawEnd && r.hasUsage) break;
+                }
+                if (!sawEnd) {
+                    throw new ApiException(502, "上游流式响应中断（未收到结束标记）");
                 }
                 if (r.llm.isEmpty() && r.text.contains("文本长度超限")) {
                     throw new ApiException(400, "上下文长度超限（上游提示：文本长度超限）");

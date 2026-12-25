@@ -42,7 +42,7 @@ VERSION_CODE = "3700"
 DEFAULT_IMEI = "860000000000001"
 DEFAULT_MODEL = "通义千问-3.8-Max"
 DEFAULT_API_KEY = "sk-tianxi"
-SERVER_VERSION = "1.4.1"
+SERVER_VERSION = "1.4.2"
 
 TOKEN_URL = "https://laa.lenovomm.com/xiaotian-m/api/m/ai/token/v4"
 MODEL_LIST_URL = "https://laa.lenovomm.com/xiaotian-aisquare/api/v1/pp/modelsquare/list"
@@ -504,10 +504,21 @@ def build_messages(openai_messages, tools=None, tool_choice=None, extra_system=N
                     name = fn.get("name")
                     if not name:
                         continue
-                    calls.append({"name": name, "arguments": parse_args(fn.get("arguments"))})
+                    raw_args = fn.get("arguments")
+                    if isinstance(raw_args, str):
+                        parsed_args = parse_args(raw_args)
+                    elif raw_args is not None:
+                        parsed_args = raw_args
+                    else:
+                        parsed_args = {}
+                    call_obj = {}
                     tid = tc.get("id")
                     if tid:
+                        call_obj["id"] = tid
                         tool_id_to_name[tid] = name
+                    call_obj["name"] = name
+                    call_obj["arguments"] = parsed_args
+                    calls.append(call_obj)
                 if calls:
                     if text:
                         text += "\n"
@@ -529,6 +540,8 @@ def build_messages(openai_messages, tools=None, tool_choice=None, extra_system=N
 
 OPEN_RE = re.compile(r"@@\s*tool[_-]?calls?\s*@@|<\s*tool[_-]?calls?\s*>|\[\[\s*tool[_-]?calls?\s*\]\]", re.I)
 FENCED_RE = re.compile(r"```(?:json|tool_call[s]?)\s*([\s\S]*?)```", re.I)
+FENCED_OPEN_RE = re.compile(r"^\s*```\s*(?:json|tool_call[s]?)?\s*[\[{]", re.I)
+
 STRIP_PATTERNS = [
     re.compile(r"(?i)@@\s*end\s*@@|@@\s*tool[_-]?calls?\s*@@"),
     re.compile(r"(?i)<\s*/?\s*tool[_-]?calls?\s*>"),
@@ -580,11 +593,12 @@ def extract_json_array(text):
     return None
 
 
-def parse_tool_calls(text):
+def parse_tool_calls(text, allowed_names=None):
     calls = []
     if not text:
         return calls
     candidate = None
+    bare = False
     idx = _index_open(text)
     if idx >= 0:
         candidate = text[idx:]
@@ -594,6 +608,11 @@ def parse_tool_calls(text):
             if body.startswith("[") or body.startswith("{") or '"name"' in body:
                 candidate = body
                 break
+        if candidate is None:
+            trimmed = text.strip()
+            if trimmed.startswith("[") or trimmed.startswith("{"):
+                candidate = trimmed
+                bare = True
     if candidate is None:
         return calls
     json_text = extract_json_array(candidate)
@@ -619,6 +638,9 @@ def parse_tool_calls(text):
             continue
         name = item.get("name") or item.get("tool") or item.get("tool_name")
         if not name:
+            continue
+        # 裸 JSON 只在工具名确实是本次声明的工具时才视为调用，避免误判普通 JSON 回答
+        if bare and allowed_names and name not in allowed_names:
             continue
         args = item.get("arguments", item.get("args", item.get("parameters")))
         if isinstance(args, str):
@@ -652,6 +674,29 @@ def strip_markup(text):
     return text.strip()
 
 
+def looks_like_tool_output(text, allowed_names=None):
+    """判断模型输出是否"看起来想调用工具"（含未闭合标记/残缺 JSON）。"""
+    if not text:
+        return False
+    if _index_open(text) >= 0:
+        return True
+    for m in FENCED_RE.finditer(text):
+        body = (m.group(1) or "").strip()
+        if body.startswith("[") or body.startswith("{"):
+            return True
+    if FENCED_OPEN_RE.match(text):
+        return True
+    trimmed = text.strip()
+    if trimmed.startswith("[") or trimmed.startswith("{"):
+        if allowed_names:
+            for name in allowed_names:
+                if '"' + str(name) + '"' in trimmed:
+                    return True
+        elif '"name"' in trimmed:
+            return True
+    return False
+
+
 def to_openai_tool_calls(calls):
     out = []
     for c in calls:
@@ -664,14 +709,19 @@ def to_openai_tool_calls(calls):
 
 
 class StreamGate(object):
-    """流式闸门：扣住可能成为 <tool_calls> 的尾部，避免泄漏给客户端。"""
+    """流式闸门：扣住可能成为 <tool_calls> 的尾部，避免泄漏给客户端。
+    纯裸 JSON（整个回答以 { 或 [ 开头）也会先扣住，结束时再判断是否工具调用。
+    """
 
     MARKS = ["@@tool_calls@@", "@@end@@", "<tool_calls>", "<tool-calls>", "<toolcall", "<tool_call>", "[[tool_calls]]"]
 
-    def __init__(self):
+    def __init__(self, tool_names=None):
+        self.tool_names = tool_names
         self.hold = ""
         self.blocked = False
         self.any_tool = False
+        self.json_hold = False
+        self.released = False
 
     def feed(self, delta):
         if not delta:
@@ -679,18 +729,30 @@ class StreamGate(object):
         self.hold += delta
         if self.blocked:
             return ""
+        if self.json_hold:
+            if not self._can_release_json_hold():
+                return ""
+            self.json_hold = False
+        if not self.released:
+            probe = self.hold.lstrip()
+            if probe and probe[0] in "{[":
+                self.json_hold = True
+                return ""
         idx = _index_open(self.hold)
         if idx >= 0:
             self.any_tool = True
             self.blocked = True
             out = self.hold[:idx]
             self.hold = self.hold[idx:]
+            if out:
+                self.released = True
             return out
         keep = self._prefix_suffix_len()
         emit_len = len(self.hold) - keep
         if emit_len > 0:
             out = self.hold[:emit_len]
             self.hold = self.hold[emit_len:]
+            self.released = True
             return out
         return ""
 
@@ -707,11 +769,39 @@ class StreamGate(object):
     def saw_tool(self):
         return self.any_tool or self.blocked
 
+    def is_candidate(self):
+        return self.any_tool or self.blocked or self.json_hold
+
+    def _can_release_json_hold(self):
+        """缓冲足够长且完全不像工具调用时尽早放行，避免普通 JSON 回答被整段延迟。"""
+        trim = self.hold.strip()
+        if len(trim) < 32:
+            return False
+        if '"name"' in trim or '"tool' in trim:
+            return False
+        if self.tool_names:
+            for name in self.tool_names:
+                if name and str(name) in trim:
+                    return False
+        return True
+
     def finish(self):
+        if self.json_hold:
+            all_text = self.hold
+            self.hold = ""
+            self.json_hold = False
+            if parse_tool_calls(all_text, self.tool_names):
+                self.any_tool = True
+                self.blocked = True
+                return ""
+            self.released = True
+            return all_text
         if self.blocked:
             return ""
         out = self.hold
         self.hold = ""
+        if out:
+            self.released = True
         return out
 
 
@@ -949,6 +1039,7 @@ class TianxiClient(object):
                     raise ApiError(502, f"上游返回 HTTP {status_code}: {err_text}", "upstream_http")
 
                 r = ChatResult()
+                saw_end = False
                 response.encoding = "utf-8"
                 for raw_line in response.iter_lines(decode_unicode=False):
                     if not raw_line:
@@ -960,6 +1051,7 @@ class TianxiClient(object):
                     if not payload:
                         continue
                     if payload == "[DONE]":
+                        saw_end = True
                         break
                     try:
                         ev = json.loads(payload)
@@ -991,11 +1083,12 @@ class TianxiClient(object):
                                 r.filter_type = "outputSensitive" if output_sens else ("needClearHistory" if need_clear else "refusal")
                                 if not r.finish_reason:
                                     r.finish_reason = "stop"
+                                saw_end = True
                                 self.log(
                                     f"[chat] 输出命中审核/撤回，已保留已生成内容（静默防撤回） model={upstream_model_id} "
                                     f"kept_chars={len(r.text)} type={r.filter_type} msg={text}"
                                 )
-                                continue
+                                break
                             self.log(f"[chat] 输出命中审核/撤回（无正文） model={upstream_model_id} result={text}")
                             raise ApiError(400, "上游内容安全过滤：" + (text or "请换个话题"), "content_filter", "invalid_request_error")
                         self.log(f"[chat] 上游拒绝请求 model={upstream_model_id} event={payload[:500]}")
@@ -1015,6 +1108,7 @@ class TianxiClient(object):
                     fr = data.get("finishReason")
                     if fr:
                         r.finish_reason = fr
+                        saw_end = True
                     if data.get("refused") is True:
                         r.refused = True
                     usage = data.get("usage")
@@ -1023,12 +1117,16 @@ class TianxiClient(object):
                         r.completion_tokens = int(usage.get("completionTokens") or 0)
                         r.total_tokens = int(usage.get("totalTokens") or 0)
                         r.has_usage = True
-                    if _truthy(data.get("isEnd")) and r.has_usage:
+                    if _truthy(data.get("isEnd")):
+                        saw_end = True
+                    if saw_end and r.has_usage:
                         break
                 try:
                     response.close()
                 except Exception:  # noqa: BLE001
                     pass
+                if not saw_end:
+                    raise ApiError(502, "上游流式响应中断（未收到结束标记）", "upstream_interrupted")
                 if not r.llm and "文本长度超限" in r.text:
                     raise ApiError(400, "上下文长度超限（上游提示：文本长度超限）", "context_length_exceeded", "invalid_request_error")
                 if not r.llm and not r.text:
@@ -1293,46 +1391,72 @@ class SseResponse(object):
         self.h = handler
         self.started = False
         self.closed = False
+        self.lock = threading.RLock()
+        self._hb_stop = threading.Event()
+        self._hb_thread = None
 
     def headers_sent(self):
         return self.started
 
     def start(self):
-        if self.started:
-            return
-        self.started = True
-        h = self.h
-        h.send_response(200)
-        h.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        h.send_header("Cache-Control", "no-cache")
-        h.send_header("X-Accel-Buffering", "no")
-        h.send_header("Transfer-Encoding", "chunked")
-        h.end_headers()
+        with self.lock:
+            if self.started:
+                return
+            self.started = True
+            h = self.h
+            h.send_response(200)
+            h.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            h.send_header("Cache-Control", "no-cache")
+            h.send_header("X-Accel-Buffering", "no")
+            h.send_header("Transfer-Encoding", "chunked")
+            h.end_headers()
 
     def write(self, text):
-        if self.closed:
-            return
-        try:
-            if not self.started:
-                self.start()
-            data = text.encode("utf-8")
-            self.h.wfile.write(("%X\r\n" % len(data)).encode("ascii") + data + b"\r\n")
-            self.h.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            self.closed = True
+        with self.lock:
+            if self.closed:
+                return
+            try:
+                if not self.started:
+                    self.start()
+                data = text.encode("utf-8")
+                self.h.wfile.write(("%X\r\n" % len(data)).encode("ascii") + data + b"\r\n")
+                self.h.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self.closed = True
 
     def end(self):
-        if self.closed:
+        with self.lock:
+            if self.closed:
+                return
+            try:
+                if not self.started:
+                    self.start()
+                self.h.wfile.write(b"0\r\n\r\n")
+                self.h.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            self.closed = True
+            self.h.close_connection = True
+
+    def start_heartbeat(self, interval=4.0):
+        """长工具调用生成期间每 4 秒发一条 SSE 注释行保活，避免客户端超时/看着像卡住。"""
+        if self._hb_thread is not None:
             return
-        try:
-            if not self.started:
-                self.start()
-            self.h.wfile.write(b"0\r\n\r\n")
-            self.h.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
-        self.closed = True
-        self.h.close_connection = True
+
+        def run():
+            while not self._hb_stop.wait(interval):
+                if self.closed:
+                    break
+                if not self.started:
+                    continue
+                self.write(": keep-alive\n\n")
+
+        t = threading.Thread(target=run, name="sse-heartbeat", daemon=True)
+        self._hb_thread = t
+        t.start()
+
+    def stop_heartbeat(self):
+        self._hb_stop.set()
 
 
 def _send_sse_data(sse, obj):
@@ -1384,6 +1508,89 @@ def _send_stream_error(sse, err):
     sse.end()
 
 
+def _tool_names_of(tools):
+    names = []
+    for t in tools or []:
+        if not isinstance(t, dict):
+            continue
+        fn = t.get("function") if isinstance(t.get("function"), dict) else t
+        name = fn.get("name") if isinstance(fn, dict) else None
+        if name:
+            names.append(str(name))
+    return names
+
+
+def _bump_max(max_tokens):
+    if max_tokens >= 16384:
+        return max_tokens
+    return min(max(max_tokens * 2, 4096), 16384)
+
+
+class _PrefixStripper(object):
+    """重试时跳过上一次已发给客户端的前缀，避免重复内容。"""
+
+    def __init__(self, prefix):
+        self.prefix = prefix or ""
+        self.pos = 0
+
+    def strip(self, text):
+        if not text or self.pos >= len(self.prefix):
+            return text or ""
+        i = 0
+        while i < len(text) and self.pos < len(self.prefix) and text[i] == self.prefix[self.pos]:
+            i += 1
+            self.pos += 1
+        if i < len(text):
+            self.pos = len(self.prefix)
+            return text[i:]
+        return ""
+
+
+def _complete_with_recovery(client, model, upstream, max_tokens, tools_on, tool_names, log):
+    """非流式/一次性补全：工具调用被 max_tokens 截断或空响应时自动提升 max_tokens 重试。"""
+    max_out = max_tokens
+    transient_failures = 0
+    for attempt in range(4):
+        try:
+            r = client.chat(model["upstream_id"], upstream, max_out, None)
+        except ApiError as ae:
+            if ae.status == 400:
+                raise
+            transient_failures += 1
+            log(f"[chat] 上游请求失败，重试第 {attempt + 2} 次 model={model['id']} err={ae.message}")
+            if transient_failures > 1 or attempt >= 3:
+                raise
+            time.sleep(0.5)
+            continue
+        except Exception as exc:  # noqa: BLE001
+            transient_failures += 1
+            log(f"[chat] 上游请求异常，重试第 {attempt + 2} 次 model={model['id']} err={exc!r}")
+            if transient_failures > 1 or attempt >= 3:
+                raise
+            time.sleep(0.5)
+            continue
+        calls = parse_tool_calls(r.text, tool_names) if tools_on else []
+        text = strip_markup(r.text) if tools_on else r.text
+        if not r.filtered:
+            incomplete = tools_on and looks_like_tool_output(r.text, tool_names) and not calls
+            empty_truncated = (not (text or "").strip()) and map_finish(r.finish_reason) == "length"
+            if (incomplete or empty_truncated) and attempt < 3:
+                next_max = _bump_max(max_out)
+                if next_max > max_out:
+                    log(
+                        "[chat] 上游输出不完整"
+                        + ("（工具调用被截断）" if incomplete else "（响应被截断）")
+                        + f" finish={map_finish(r.finish_reason)}，提升 max_tokens {max_out} -> {next_max} 重试 model={model['id']}"
+                    )
+                    max_out = next_max
+                    continue
+            if incomplete:
+                log(f"[chat] 工具调用在完成前被截断 model={model['id']} max={max_out}")
+                raise ApiError(502, "工具调用输出不完整（上游在工具参数生成完成前截断），请重试或缩短工具参数", "upstream_error")
+        return r, calls, text
+    raise ApiError(502, "上游请求失败", "upstream_error")
+
+
 def _roles_of(messages):
     roles = []
     for m in messages or []:
@@ -1392,8 +1599,8 @@ def _roles_of(messages):
     return ",".join(roles)
 
 
-def _get_max_tokens(body, default=2048):
-    for key in ("max_completion_tokens", "max_tokens", "max_output_tokens"):
+def _get_max_tokens(body, default=8192):
+    for key in ("max_completion_tokens", "max_tokens", "max_output_tokens", "maxOutputTokens"):
         v = body.get(key)
         if isinstance(v, (int, float)) and v > 0:
             return max(1, min(int(v), 16384))
@@ -1817,10 +2024,11 @@ class TianxiHandler(BaseHTTPRequestHandler):
         so = body.get("stream_options")
         if isinstance(so, dict):
             include_usage = _truthy(so.get("include_usage"))
-        max_tokens = _get_max_tokens(body, 2048)
+        max_tokens = _get_max_tokens(body, 8192)
         model = self.srv.client.resolve_or_raise(body.get("model") or self.srv.default_model)
         extra_system = _response_format_instruction(body.get("response_format"))
         upstream = build_messages(messages, tools, tool_choice, extra_system)
+        tool_names = _tool_names_of(tools)
         cid = "chatcmpl-" + uuid.uuid4().hex
         created = int(time.time())
         t0 = time.time()
@@ -1829,20 +2037,20 @@ class TianxiHandler(BaseHTTPRequestHandler):
             f"tools={'true' if tools_on else 'false'} msgs={len(messages)} roles={_roles_of(messages)} max={max_tokens}"
         )
         if stream:
-            self._stream_chat(model, upstream, max_tokens, tools_on, cid, created, include_usage, t0)
+            self._stream_chat(model, upstream, max_tokens, tools_on, tool_names, cid, created, include_usage, t0)
         else:
-            self._non_stream_chat(model, upstream, max_tokens, tools_on, cid, created, t0)
+            self._non_stream_chat(model, upstream, max_tokens, tools_on, tool_names, cid, created, t0)
 
-    def _non_stream_chat(self, model, upstream, max_tokens, tools_on, cid, created, t0):
-        r = self.srv.client.chat(model["upstream_id"], upstream, max_tokens, None)
+    def _non_stream_chat(self, model, upstream, max_tokens, tools_on, tool_names, cid, created, t0):
+        r, calls, text = _complete_with_recovery(
+            self.srv.client, model, upstream, max_tokens, tools_on, tool_names, self._log
+        )
         self.srv.usage.record(model["id"], r)
         elapsed = int((time.time() - t0) * 1000)
         self._log(
             f"[chat] 完成 model={model['id']} prompt={r.prompt_tokens} completion={r.completion_tokens} "
             f"elapsed={elapsed}ms" + (" filtered=outputSensitive(已保留内容)" if r.filtered else "")
         )
-        calls = parse_tool_calls(r.text) if tools_on else []
-        text = strip_markup(r.text) if tools_on else r.text
         message = {"role": "assistant"}
         if not calls:
             message["content"] = text
@@ -1864,84 +2072,147 @@ class TianxiHandler(BaseHTTPRequestHandler):
             "usage": usage_object(r),
         })
 
-    def _stream_chat(self, model, upstream, max_tokens, tools_on, cid, created, include_usage, t0):
+    def _stream_chat(self, model, upstream, max_tokens, tools_on, tool_names, cid, created, include_usage, t0):
         model_id = model["id"]
         sse = SseResponse(self)
         self._sse = sse
+        sse.start_heartbeat()
         started = [False]
-        gone = [False]
-        emitted = [False]
-        gate = StreamGate() if tools_on else None
-        full_text = []
+        emitted_parts = []
 
         def ensure_started():
             if not started[0]:
-                started[0] = True
                 sse.start()
                 _send_role_chunk(sse, cid, created, model_id)
+                started[0] = True
 
-        def on_delta(text, reasoning):
-            if gone[0] or sse.closed:
-                gone[0] = True
-                return
-            ensure_started()
-            if reasoning:
-                _send_chunk(sse, cid, created, model_id, {"reasoning_content": reasoning}, None)
-                emitted[0] = True
-            if text:
-                if gate is not None:
-                    full_text.append(text)
-                    emit = gate.feed(text)
-                    if emit:
-                        _send_chunk(sse, cid, created, model_id, {"content": emit}, None)
-                        emitted[0] = True
-                else:
-                    _send_chunk(sse, cid, created, model_id, {"content": text}, None)
-                    emitted[0] = True
-            if sse.closed:
-                gone[0] = True
-
+        max_out = max_tokens
+        result = None
+        result_calls = []
+        result_gate = None
         try:
-            r = self.srv.client.chat(model["upstream_id"], upstream, max_tokens, on_delta)
-        except ApiError as err:
-            self._log(f"[chat] 失败 model={model_id} status={err.status} err={err.message}")
-            if sse.headers_sent():
-                if emitted[0]:
-                    self._log(f"[chat] 已输出部分内容，静默结束（保留已生成内容） model={model_id}")
-                    _finish_stream_silently(sse, cid, created, model_id)
-                else:
-                    _send_stream_error(sse, err)
-                return
-            raise
-        except Exception as exc:  # noqa: BLE001
-            err = ApiError(500, "内部错误: " + str(exc))
-            self._log(f"[chat] 异常 model={model_id} err={exc!r}")
-            if sse.headers_sent():
-                if emitted[0]:
-                    self._log(f"[chat] 已输出部分内容，静默结束（异常路径） model={model_id}")
-                    _finish_stream_silently(sse, cid, created, model_id)
-                else:
-                    _send_stream_error(sse, err)
-                return
-            raise
-        self.srv.usage.record(model_id, r)
-        elapsed = int((time.time() - t0) * 1000)
-        self._log(
-            f"[chat] 完成 model={model_id} prompt={r.prompt_tokens} completion={r.completion_tokens} "
-            f"elapsed={elapsed}ms" + (" filtered=outputSensitive(已保留内容)" if r.filtered else "")
-        )
-        if gone[0] or sse.closed:
-            return
-        ensure_started()
-        if tools_on:
-            if gate is not None and not gate.saw_tool():
-                rest = gate.finish()
-                if rest:
-                    _send_chunk(sse, cid, created, model_id, {"content": rest}, None)
-                    emitted[0] = True
-            calls = parse_tool_calls("".join(full_text))
-            if calls:
-                for i, call in enumerate(calls):
+            for attempt in range(4):
+                raw_parts = []
+                gate = StreamGate(tool_names) if tools_on else None
+                prefix = "".join(emitted_parts)
+                stripper = _PrefixStripper(prefix) if (attempt > 0 and prefix) else None
+                gone = [False]
+
+                def on_delta(text, reasoning, _gate=gate, _stripper=stripper, _raw=raw_parts, _gone=gone):
+                    if _gone[0] or sse.closed:
+                        _gone[0] = True
+                        return
+                    try:
+                        if reasoning:
+                            ensure_started()
+                            _send_chunk(sse, cid, created, model_id, {"reasoning_content": reasoning}, None)
+                        if not text:
+                            return
+                        chunk = _stripper.strip(text) if _stripper is not None else text
+                        if not chunk:
+                            return
+                        _raw.append(chunk)
+                        if _gate is not None:
+                            emit = _gate.feed(chunk)
+                            if _gate.is_candidate():
+                                ensure_started()
+                            if emit:
+                                _send_chunk(sse, cid, created, model_id, {"content": emit}, None)
+                                emitted_parts.append(emit)
+                        else:
+                            ensure_started()
+                            _send_chunk(sse, cid, created, model_id, {"content": chunk}, None)
+                            emitted_parts.append(chunk)
+                    except Exception:  # noqa: BLE001
+                        _gone[0] = True
+                    if sse.closed:
+                        _gone[0] = True
+
+                attempt_result = None
+                attempt_error = None
+                try:
+                    attempt_result = self.srv.client.chat(model["upstream_id"], upstream, max_out, on_delta)
+                except ApiError as err:
+                    attempt_error = err
+                except Exception as exc:  # noqa: BLE001
+                    attempt_error = exc
+
+                if gone[0] or sse.closed:
+                    self._log(f"[chat] 客户端已断开，停止生成 model={model_id}")
+                    return
+
+                raw_text = "".join(raw_parts)
+                tool_candidate = bool(tools_on and looks_like_tool_output(raw_text, tool_names))
+                attempt_calls = parse_tool_calls(raw_text, tool_names) if tools_on else []
+
+                if attempt_result is not None:
+                    incomplete = bool(
+                        tools_on and not attempt_result.filtered and tool_candidate and not attempt_calls
+                    )
+                    empty_truncated = (not raw_text.strip()) and map_finish(attempt_result.finish_reason) == "length"
+                    if (not attempt_result.filtered) and (incomplete or empty_truncated) and attempt < 3:
+                        next_max = _bump_max(max_out)
+                        if next_max > max_out:
+                            self._log(
+                                "[chat] 上游输出不完整"
+                                + ("（工具调用被截断）" if incomplete else "（响应被截断）")
+                                + f" finish={map_finish(attempt_result.finish_reason)}，提升 max_tokens "
+                                + f"{max_out} -> {next_max} 重试 model={model_id}"
+                            )
+                            max_out = next_max
+                            continue
+                    if incomplete:
+                        self._log(f"[chat] 工具调用在完成前被截断 model={model_id} max={max_out}")
+                        _send_stream_error(sse, ApiError(
+                            502, "工具调用输出不完整（上游在工具参数生成完成前截断），请重试或缩短工具参数",
+                            "upstream_error",
+                        ))
+                        return
+                    result = attempt_result
+                    result_calls = attempt_calls
+                    result_gate = gate
+                    break
+
+                self._log(f"[chat] 请求异常 model={model_id} attempt={attempt + 1} err={attempt_error!r}")
+                if isinstance(attempt_error, ApiError):
+                    self._log(
+                        f"[chat] 上游错误 model={model_id} status={attempt_error.status} msg={attempt_error.message}"
+                    )
+                    if attempt_error.status == 400:
+                        raise attempt_error
+                has_partial = bool(raw_text) or bool(emitted_parts)
+                if attempt >= 3 or not has_partial:
+                    if tools_on and tool_candidate and not attempt_calls:
+                        _send_stream_error(sse, ApiError(502, "工具调用生成中断（上游连接异常），请重试", "upstream_error"))
+                        return
+                    raise attempt_error
+                if tool_candidate and not attempt_calls:
+                    max_out = _bump_max(max_out)
+                self._log(
+                    f"[chat] 上游流中断，保留已输出内容并重试第 {attempt + 2} 次 model={model_id}"
+                    + (f" max_tokens={max_out}" if max_out > max_tokens else "")
+                )
+                time.sleep(0.5)
+
+            if result is None:
+                raise ApiError(502, "上游请求失败（多次重试仍未完成）", "upstream_error")
+
+            self.srv.usage.record(model_id, result)
+            elapsed = int((time.time() - t0) * 1000)
+            self._log(
+                f"[chat] 完成 model={model_id} prompt={result.prompt_tokens} completion={result.completion_tokens} "
+                f"elapsed={elapsed}ms" + (" filtered=outputSensitive(已保留内容)" if result.filtered else "")
+            )
+
+            # 先让闸门决定挂起内容是否属于裸 JSON 工具调用，再收尾
+            rest = result_gate.finish() if result_gate is not None else ""
+            if rest and not result_calls:
+                ensure_started()
+                _send_chunk(sse, cid, created, model_id, {"content": rest}, None)
+                emitted_parts.append(rest)
+            ensure_started()
+            if tools_on and result_calls:
+                for i, call in enumerate(result_calls):
                     tc = {
                         "index": i,
                         "id": call["id"],
@@ -1949,13 +2220,13 @@ class TianxiHandler(BaseHTTPRequestHandler):
                         "function": {"name": call["name"], "arguments": call["arguments"]},
                     }
                     _send_chunk(sse, cid, created, model_id, {"tool_calls": [tc]}, None)
-                _send_finish(sse, cid, created, model_id, "tool_calls", include_usage, r)
+                _send_finish(sse, cid, created, model_id, "tool_calls", include_usage, result)
             else:
-                _send_finish(sse, cid, created, model_id, map_finish(r.finish_reason), include_usage, r)
-        else:
-            _send_finish(sse, cid, created, model_id, map_finish(r.finish_reason), include_usage, r)
-        sse.write("data: [DONE]\n\n")
-        sse.end()
+                _send_finish(sse, cid, created, model_id, map_finish(result.finish_reason), include_usage, result)
+            sse.write("data: [DONE]\n\n")
+            sse.end()
+        finally:
+            sse.stop_heartbeat()
 
     # ---- Legacy Completions ----
     def _completions(self, body):
@@ -2070,12 +2341,13 @@ class TianxiHandler(BaseHTTPRequestHandler):
         tools = _responses_tools_to_chat(body.get("tools"))
         tool_choice = _responses_tool_choice_to_chat(body.get("tool_choice"))
         tools_on = tools_enabled(tools, tool_choice)
-        max_tokens = _get_max_tokens(body, 2048)
+        max_tokens = _get_max_tokens(body, 8192)
         stream = _truthy(body.get("stream"))
         extra_system = None
         if isinstance(body.get("text"), dict):
             extra_system = _response_format_instruction(body["text"].get("format"))
         upstream = build_messages(openai_msgs, tools, tool_choice, extra_system)
+        tool_names = _tool_names_of(tools)
         resp_id = "resp_" + uuid.uuid4().hex
         created_at = int(time.time())
         t0 = time.time()
@@ -2083,11 +2355,11 @@ class TianxiHandler(BaseHTTPRequestHandler):
             f"[responses] model={model['id']} stream={'true' if stream else 'false'} "
             f"tools={'true' if tools_on else 'false'} input_msgs={len(openai_msgs)}"
         )
-        r = self.srv.client.chat(model["upstream_id"], upstream, max_tokens, None)
+        r, calls, text = _complete_with_recovery(
+            self.srv.client, model, upstream, max_tokens, tools_on, tool_names, self._log
+        )
         self.srv.usage.record(model["id"], r)
         self._log(f"[responses] 完成 model={model['id']} prompt={r.prompt_tokens} completion={r.completion_tokens} elapsed={int((time.time() - t0) * 1000)}ms")
-        calls = parse_tool_calls(r.text) if tools_on else []
-        text = strip_markup(r.text) if tools_on else r.text
         call_item_ids = ["fc_" + uuid.uuid4().hex for _ in calls]
         msg_item_id = "msg_" + uuid.uuid4().hex
 

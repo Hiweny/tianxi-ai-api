@@ -131,14 +131,20 @@ public final class PromptAdapter {
                         @SuppressWarnings("unchecked") Map<String, Object> tc = (Map<String, Object>) tco;
                         Map<String, Object> fn = Json.obj(tc, "function");
                         String name = Json.str(fn, "name");
-                        String args = Json.str(fn, "arguments");
-                        if (name == null) continue;
+                        Object rawArgs = fn.get("arguments");
+                        Object parsedArgs = (rawArgs instanceof String)
+                                ? parseArgs((String) rawArgs)
+                                : (rawArgs != null ? rawArgs : new LinkedHashMap<String, Object>());
+                        if (name == null || name.isEmpty()) continue;
                         Map<String, Object> call = new LinkedHashMap<>();
+                        String callId = Json.str(tc, "id");
+                        if (callId != null && !callId.isEmpty()) {
+                            call.put("id", callId);
+                            toolIdToName.put(callId, name);
+                        }
                         call.put("name", name);
-                        call.put("arguments", parseArgs(args));
+                        call.put("arguments", parsedArgs);
                         calls.add(call);
-                        String id = Json.str(tc, "id");
-                        if (id != null) toolIdToName.put(id, name);
                     }
                     if (!calls.isEmpty()) {
                         if (!text.isEmpty()) text += "\n";

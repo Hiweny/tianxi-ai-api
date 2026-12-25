@@ -437,6 +437,23 @@ python3 clients/python/tianxi_ai_client.py chat 通义千问-3.8-Max "你好"
 - **响应头延后到首个正文/思考分片**：输入审核/生成前拒绝会返回标准 `HTTP 400 content_filter` JSON，而不是 200 + error 事件；正常生成仍逐片实时输出。
 - 日志新增 `[chat] 已输出部分内容，静默结束（保留已生成内容）`、`已保留已生成内容（静默防撤回）`，并记录撤回类型 `type=outputSensitive/needClearHistory/refusal`。
 
+## v1.4.2 更新（Agent 工具调用循环修复）
+
+背景：Agent 前端在工具调用循环中偶尔“卡住后直接收尾”。排查确认不是输出审核/撤回，而是上游断流与工具参数截断被当成正常结束。Android 与 Python 通用版已同步修复：
+
+1. **识别流中断，不再把半截输出当正常完成**
+   - `TianxiClient` 现在必须收到上游 `isEnd` / `finishReason` / `[DONE]` 才算完成；连接被中断（`SocketException`、`Premature EOF`、`ChunkedEncodingError`）或 EOF 未收到结束标记都会判为失败并进入重试，而不是返回一个 `finish_reason=stop` 的半截结果。
+   - 已输出部分正文/已收到部分工具标记后断流：保留已输出内容并重试上游，重试时用前缀去重跳过已下发内容，避免重复文本；工具调用候选出现但参数不完整时直接重试并自动提升 `max_tokens`。
+2. **工具调用截断自动恢复**
+   - 模型生成超长工具参数（如 `write_file` 写入整篇文档）触发 `finishReason=length` 时，`<tool_calls>` 未闭合会被整段丢弃，前端只看到空内容/`length` 而结束循环。现在检测到“工具标记出现但参数无法解析”会自动把 `maxOutputTokens` 逐级提升（2048 → 4096 → 8192 → 16384）重试，直到拿到完整可解析的 `tool_calls`；确实无法补全时返回明确错误（而不是静默 `stop`）。
+   - 非流式与 `/v1/responses` 同样支持该恢复逻辑；默认 `max_tokens` 由 2048 提升到 8192（客户端显式指定较小时，若工具调用被截断仍会按需提升以补全）。
+3. **长工具调用期间 SSE 保活**
+   - 检测到工具调用候选后立即发送响应头，并每 4 秒发送一条标准 SSE 注释行 `: keep-alive`。Agent 前端不会因几十秒没有数据而超时或看起来“卡住”；标准 SSE 客户端会忽略注释行。
+4. **工具解析增强**
+   - 支持没有 `<tool_calls>` 标记的裸 JSON 工具调用（仅当工具名与本次请求声明的 `tools` 匹配时识别；普通 JSON 回答仍按正文返回，不会泄漏工具标记）；流式时先扣住再判断，避免把裸 JSON 片段当正文吐出。
+   - 回填给模型的工具历史带 `id`，便于对应并行工具结果；每次返回给前端的工具调用 `id` 重新生成，避免跨轮串用。
+   - 日志新增 `[chat] 上游输出不完整（工具调用被截断）`、`[chat] 上游流中断，保留已输出内容并重试`、`[chat] 工具调用在完成前被截断` 等提示。
+
 ## Python 通用版（与 Android 接口对齐）
 
 `clients/python/tianxi_ai_client.py` 的 `serve` 子命令在 PC / 服务器上提供同款 OpenAI 兼容服务，不需要 APK 或 Android：

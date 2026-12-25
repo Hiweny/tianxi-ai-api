@@ -9,7 +9,7 @@
 - **OpenAI 兼容**：`/v1/models`（含 `/api/models` 别名）、`/v1/chat/completions`、`/v1/completions`、`/v1/responses`、`/v1/usage`、`/dashboard/billing/*`；支持真实流式 SSE（含 tools 流式）、多轮 messages、`stream_options.include_usage`（已用官方 `openai` Python SDK 验证 Chat 与 Responses 的非流式/流式/tools 调用）；
 - **中文模型名称**：`/v1/models` 的 `id` 直接使用模型广场的中文名称（如 `通义千问-3.8-Max`），同时兼容旧的 `aly-...` 内部 ID 作为别名；
 - **丰富模型元数据**：`/v1/models` 返回上下文长度、最大输出、`supports_vision` / `supports_tools` / `supports_reasoning`（实测均为 false）、`capabilities`、`parameters`、`architecture`、`top_provider`、`supported_parameters`、`permission`、实测 `performance` 等；App 首页同步展示当前模型能力；
-- **工具调用**：支持 OpenAI `tools` / `tool_calls` / `tool_choice`（文本协议注入 + 宽容解析，11 个模型实测全部可用）；
+- **工具调用**：支持 OpenAI `tools` / `tool_calls` / `tool_choice`（文本协议注入 + 宽容解析，11 个模型实测全部可用）；工具调用循环已针对 Agent 场景加固：上游断流/未收到结束标记会自动重试并保留已输出内容（前缀去重不重复），工具参数被 `max_tokens` 截断时自动提升上限重试，长工具调用期间发送 SSE `: keep-alive` 注释保活，避免 Agent 前端“卡住后直接收尾”；
 - **消息结构规范化**：上游要求 `user`/`assistant` 严格交替；连续的 `user` 会合并、开头的 `assistant` 会丢弃、以 `assistant` 结尾会自动补一条 `user`，避免上游返回“请稍后重试”被当成正文；
 - **模型广场**：自动拉取模型列表，共 6 个分类、11 个去重模型，也可在 App 内切换默认模型；
 - **局域网共享**：监听 `0.0.0.0`，同一 Wi-Fi 下的电脑/其他手机可直接调用；可设置 API Key；
@@ -189,7 +189,8 @@ print(resp.choices[0].message.content)
 Python 版 `serve` 与 Android 端能力对齐，不依赖 APK 或本机 Android 服务：
 
 - 接口：`GET /v1/models`（含 `/api/models` 别名、`/v1/models/{id}`）、`POST /v1/chat/completions`、`POST /v1/completions`、`POST /v1/responses`、`GET /v1/usage`、`/dashboard/billing/*`、`GET /healthz`；未实现能力返回 `501 unsupported_endpoint`；
-- 真流式 SSE：正文逐片输出；`stream=true` + `tools` 也流式，结束时下发 `tool_calls` 增量与 `finish_reason=tool_calls`；支持 `stream_options.include_usage`；
+- 真流式 SSE：正文逐片输出；`stream=true` + `tools` 也流式，结束时下发 `tool_calls` 增量与 `finish_reason=tool_calls`；支持 `stream_options.include_usage`；长工具调用期间每 4 秒发 SSE `: keep-alive` 注释保活；
+- 工具调用循环：上游断流/未收到结束标记自动重试并前缀去重；工具参数被 `max_tokens` 截断时自动提升 `max_tokens`（2048 → 4096 → 8192 → 16384）重试补全；支持裸 JSON 工具调用且不泄漏正文；
 - 工具调用：`tools` / `tool_calls` / `tool_choice` 文本协议注入与宽容解析，多轮工具结果回传；
 - **防撤回 / 内容审核**：输入审核返回 `400 content_filter`；输出审核撤回（`outputSensitive` / `needClearHistory` / “换个话题”三种形态）保留已生成内容并**静默正常结束**，不发 error 事件，已输出部分内容后上游出错同样静默 `stop`，避免前端丢弃半截回答反复重试；
 - 消息规范化：`system` 合并到首条 user、连续同角色合并、首条 assistant 丢弃、尾部 assistant 补 `continue`，修复上游“请稍后重试”；

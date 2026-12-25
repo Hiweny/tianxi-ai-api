@@ -1,6 +1,6 @@
 # 天禧 AI API
 
-把「天禧 AI 4.6.0.12042」模型广场的 11 个模型封装成 **OpenAI 兼容的本地/局域网 API** 的 Android 应用，并附带协议逆向文档与独立 Python 客户端。
+把「天禧 AI 4.6.0.12042」模型广场的 11 个模型封装成 **OpenAI 兼容的本地/局域网 API**：提供 Android 应用（APK）和 **Python 通用版本**（单文件，同样可启动本机/局域网 OpenAI 兼容服务，含防撤回/工具调用/流式输出），并附带协议逆向文档。
 
 > 不需要登录天禧账号，不需要在手机上安装原版 APK；使用 APK 内置的客户端签名能力获取游客 Token，即可直连模型广场。
 
@@ -18,12 +18,41 @@
 - **模型实测边界**：11 个模型均支持工具调用与多轮；均不支持识图（图片/文件上传接口存在但模型广场不消费）；上游无思考回传（已保留透传逻辑）；详见 `docs/api-research.md`；
 - **界面**：单页卡片式 UI，自动适配浅色/深色模式，深色线性启动图标；
 - **零第三方依赖**：Android 端纯 Java + 系统 API，APK 体积小；GitHub Actions 自动构建并发布 Release；
-- **可脱离 APK**：Python 客户端内嵌签名私钥与 AES 参数，可独立调用模型广场；也可直接复用本仓库的纯 Java 协议层（`com.hiweny.tianxiapi.core`）。
+- **Python 通用版本**：`clients/python/tianxi_ai_client.py` 单文件，内嵌签名私钥与 AES 参数，可独立调用模型广场；`serve` 子命令提供与 APK 对齐的 OpenAI 兼容本机/局域网 API（流式、流式工具调用、防撤回/静默收尾、审核错误、元数据、`/v1/responses`、`/v1/usage` 等），不依赖 Android；
+- **可脱离 APK**：除 Python 版外，也可直接复用本仓库的纯 Java 协议层（`com.hiweny.tianxiapi.core`）。
 
 ## 下载
 
 - 最新 Release APK：[`TianxiAiApi.apk`](https://github.com/Hiweny/tianxi-ai-api/releases/latest)
 - 源码：[https://github.com/Hiweny/tianxi-ai-api](https://github.com/Hiweny/tianxi-ai-api)
+
+### 命令行一键下载
+
+直连 GitHub：
+
+```bash
+curl -L -o TianxiAiApi.apk "https://github.com/Hiweny/tianxi-ai-api/releases/latest/download/TianxiAiApi.apk"
+```
+
+GitHub 加速代理（`gh.geekertao.top`，国内网络推荐）：
+
+```bash
+curl -L -o TianxiAiApi.apk "https://gh.geekertao.top/https://github.com/Hiweny/tianxi-ai-api/releases/latest/download/TianxiAiApi.apk"
+```
+
+当前固定版本 v1.4.1（代理直链）：
+
+```bash
+curl -L -o TianxiAiApi.apk "https://gh.geekertao.top/https://github.com/Hiweny/tianxi-ai-api/releases/download/v1.4.1/TianxiAiApi.apk"
+```
+
+下载 Python 通用版单文件（代理）：
+
+```bash
+curl -L -o tianxi_ai_client.py "https://gh.geekertao.top/https://raw.githubusercontent.com/Hiweny/tianxi-ai-api/main/clients/python/tianxi_ai_client.py"
+```
+
+校验：`sha256sum TianxiAiApi.apk`（v1.4.1 为 `c3d63b071b73b1a31b5feb2faec5f75c24c5d1fe3bced63856cbf3e972db21b5`）。
 
 > APK 使用仓库内置的 `keystore/tianxiapi.jks` 做发布签名，便于后续覆盖安装升级；该密钥仅用于本地侧载分发，不是服务端机密。
 
@@ -110,7 +139,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 │       └── server/
 │           ├── HttpServer.java    极简 HTTP/1.1 服务器（chunked SSE）
 │           └── ApiRouter.java     OpenAI 兼容路由
-├── clients/python/             独立 Python 客户端（可直接脱离 APK 调用）
+├── clients/python/             独立 Python 客户端 + OpenAI 兼容本机服务（serve 子命令）
 ├── docs/                       逆向、API、模型研究、保活文档与原始数据
 ├── tools/JvmServerMain.java    纯 JVM 启动入口（调试路由层用）
 ├── keystore/tianxiapi.jks      发布签名（仅用于侧载分发）
@@ -131,15 +160,42 @@ java -cp /tmp/txout JvmServerMain 18787 "通义千问-3.8-Max" sk-tianxi
 
 然后访问 `http://127.0.0.1:18787/v1`。
 
-## Python 客户端
+## Python 通用版（CLI + OpenAI 兼容本机服务）
 
 ```bash
 pip install requests cryptography
+
+# 1) 查看模型广场 / 单次对话（脱离 APK）
 python3 clients/python/tianxi_ai_client.py list
 python3 clients/python/tianxi_ai_client.py chat 通义千问-3.8-Max "你好"
+
+# 2) 启动 OpenAI 兼容 API（本机或局域网，与 Android 版接口对齐）
+python3 clients/python/tianxi_ai_client.py serve --host 0.0.0.0 --port 8787 --api-key sk-tianxi
 ```
 
-不依赖 APK、不依赖本机服务；可以与 Android 端互为验证。
+启动后可把任意 OpenAI 客户端指向 `http://127.0.0.1:8787/v1`（API Key `sk-tianxi`）：
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8787/v1", api_key="sk-tianxi")
+resp = client.chat.completions.create(
+    model="通义千问-3.8-Max",
+    messages=[{"role": "user", "content": "你好"}],
+)
+print(resp.choices[0].message.content)
+```
+
+Python 版 `serve` 与 Android 端能力对齐，不依赖 APK 或本机 Android 服务：
+
+- 接口：`GET /v1/models`（含 `/api/models` 别名、`/v1/models/{id}`）、`POST /v1/chat/completions`、`POST /v1/completions`、`POST /v1/responses`、`GET /v1/usage`、`/dashboard/billing/*`、`GET /healthz`；未实现能力返回 `501 unsupported_endpoint`；
+- 真流式 SSE：正文逐片输出；`stream=true` + `tools` 也流式，结束时下发 `tool_calls` 增量与 `finish_reason=tool_calls`；支持 `stream_options.include_usage`；
+- 工具调用：`tools` / `tool_calls` / `tool_choice` 文本协议注入与宽容解析，多轮工具结果回传；
+- **防撤回 / 内容审核**：输入审核返回 `400 content_filter`；输出审核撤回（`outputSensitive` / `needClearHistory` / “换个话题”三种形态）保留已生成内容并**静默正常结束**，不发 error 事件，已输出部分内容后上游出错同样静默 `stop`，避免前端丢弃半截回答反复重试；
+- 消息规范化：`system` 合并到首条 user、连续同角色合并、首条 assistant 丢弃、尾部 assistant 补 `continue`，修复上游“请稍后重试”；
+- 模型元数据：上下文/输出/工具/识图/推理/流式能力，`architecture`、`top_provider`、`supported_parameters`、`permission` 等字段与 Android 版一致。
+
+> Python 版已用仓库同一套 `tools/emulator_test.py`（接口 E2E）与 `tools/sdk_emulator_test.py`（OpenAI 官方 Python SDK）验证，全部 PASS。
 
 ## 构建与发布
 

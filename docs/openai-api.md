@@ -436,3 +436,18 @@ python3 clients/python/tianxi_ai_client.py chat 通义千问-3.8-Max "你好"
 - **已输出部分内容后静默结束**：输出撤回或中途上游错误时，不向前端发 SSE `error`，而是保留已下发内容并直接正常 `stop` + `[DONE]`，避免前端丢弃半截回答、自动重试、再次命中审核的循环。
 - **响应头延后到首个正文/思考分片**：输入审核/生成前拒绝会返回标准 `HTTP 400 content_filter` JSON，而不是 200 + error 事件；正常生成仍逐片实时输出。
 - 日志新增 `[chat] 已输出部分内容，静默结束（保留已生成内容）`、`已保留已生成内容（静默防撤回）`，并记录撤回类型 `type=outputSensitive/needClearHistory/refusal`。
+
+## Python 通用版（与 Android 接口对齐）
+
+`clients/python/tianxi_ai_client.py` 的 `serve` 子命令在 PC / 服务器上提供同款 OpenAI 兼容服务，不需要 APK 或 Android：
+
+```bash
+pip install requests cryptography
+python3 clients/python/tianxi_ai_client.py serve --host 0.0.0.0 --port 8787 --api-key sk-tianxi --model 通义千问-3.8-Max
+```
+
+- Base URL：`http://<本机IP>:8787/v1`，API Key 默认 `sk-tianxi`（`--api-key ""` 可关闭鉴权）；
+- 路由：`GET /healthz`、`GET /v1/models`、`GET /v1/models/{id}`（+ `/api/models`、`/model/list` 别名）、`POST /v1/chat/completions`、`POST /v1/completions`、`POST /v1/responses`、`GET /v1/usage`、`GET /dashboard/billing/usage`、`GET /dashboard/billing/subscription`；未实现接口返回 `501 unsupported_endpoint`；
+- 能力：流式 SSE（含流式 `tools`/`tool_calls`）、`stream_options.include_usage`、多轮与消息结构规范化（system 合并、同角色合并、尾部 assistant 补齐）、完整模型元数据；
+- 防撤回：与 Android 版同一套规则（识别 `outputSensitive` / `needClearHistory` / “换个话题”三种撤回形态；已输出部分内容后撤回或上游出错均保留内容并静默 `stop` 收尾，不发 error 事件；输入审核返回 `400 content_filter`）；
+- 验证：对 Python 版运行 `tools/emulator_test.py` 与 `tools/sdk_emulator_test.py` 全部通过（含流式工具调用、Responses、元数据与多轮结构回归）。
